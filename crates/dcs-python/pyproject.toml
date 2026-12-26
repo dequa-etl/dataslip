@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "dcs"
 version = "0.1.0"
-description = "Python bindings for Data_Compare_SDK (Rust data movement & comparison engine)"
+description = "Python bindings for dataslip (Rust data movement & comparison engine)"
 requires-python = ">=3.9"
 
 [tool.maturin]

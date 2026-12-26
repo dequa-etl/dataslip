@@ -1,5 +1,5 @@
 //! Core traits, canonical schema IR, bounded memory budget, secret redaction,
-//! watermark validation, and durable checkpoint storage for Data_Compare_SDK.
+//! watermark validation, and durable checkpoint storage for `dataslip`.
 
 pub mod auto_match;
 pub mod checkpoint;

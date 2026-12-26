@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-/// Canonical error taxonomy for `Data_Compare_SDK`.
+/// Canonical error taxonomy for `dataslip`.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum DcsError {
     #[error("transient network error: {0}")]

@@ -1,6 +1,6 @@
 # Production Readiness Checklist
 
-This checklist tracks what is **verified locally** in `Data_Compare_SDK` and what **still requires live staging verification** before promoting a connector or deployment target to production.
+This checklist tracks what is **verified locally** in `dataslip` and what **still requires live staging verification** before promoting a connector or deployment target to production.
 
 ---
 

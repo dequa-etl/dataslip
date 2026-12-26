@@ -1,4 +1,4 @@
-//! Built-in Phase 1 connectors for `Data_Compare_SDK`:
+//! Built-in Phase 1 connectors for `dataslip`:
 //! - `sqlite`: production-supported native SQLite connector (`rusqlite`)
 //! - `parquet_file`: production-supported local Apache Parquet connector
 //! - `postgres`: native PostgreSQL connector (`tokio-postgres`)

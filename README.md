@@ -1,7 +1,6 @@
-# Data_Compare_SDK (`dcs`)
+# dataslip (`dcs`)
 
-[![CI](https://github.com/<OWNER>/<REPO>/actions/workflows/ci.yml/badge.svg)](https://github.com/<OWNER>/<REPO>/actions/workflows/ci.yml)
-<!-- Replace <OWNER>/<REPO> above with your GitHub repository slug once published. -->
+[![CI](https://github.com/MohanRajV97/dataslip/actions/workflows/ci.yml/badge.svg)](https://github.com/MohanRajV97/dataslip/actions/workflows/ci.yml)
 
 A standalone, memory-bounded Rust data movement and comparison SDK with a CLI (`dcs`) and Python bindings (`dcs-python`).
 
