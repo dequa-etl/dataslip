@@ -19,4 +19,4 @@ target:
 write:
   mode: TruncateLoad
 checkpoint:
-  path: ./dcs_state.db
+  path: ./dataslip_state.db

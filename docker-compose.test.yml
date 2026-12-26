@@ -2,13 +2,13 @@ services:
   postgres-src:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: dcs
-      POSTGRES_PASSWORD: dcs_test_password
-      POSTGRES_DB: dcs_src
+      POSTGRES_USER: dataslip
+      POSTGRES_PASSWORD: dataslip_test_password
+      POSTGRES_DB: dataslip_src
     ports:
       - "55432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dcs -d dcs_src"]
+      test: ["CMD-SHELL", "pg_isready -U dataslip -d dataslip_src"]
       interval: 2s
       timeout: 2s
       retries: 15
@@ -16,13 +16,13 @@ services:
   postgres-tgt:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: dcs
-      POSTGRES_PASSWORD: dcs_test_password
-      POSTGRES_DB: dcs_tgt
+      POSTGRES_USER: dataslip
+      POSTGRES_PASSWORD: dataslip_test_password
+      POSTGRES_DB: dataslip_tgt
     ports:
       - "55433:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dcs -d dcs_tgt"]
+      test: ["CMD-SHELL", "pg_isready -U dataslip -d dataslip_tgt"]
       interval: 2s
       timeout: 2s
       retries: 15

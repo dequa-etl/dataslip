@@ -1,17 +1,17 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/dcs-core",
-    "crates/dcs-connectors",
-    "crates/dcs-compare",
-    "crates/dcs-cli",
-    "crates/dcs-python",
+    "crates/dataslip-core",
+    "crates/dataslip-connectors",
+    "crates/dataslip-compare",
+    "crates/dataslip-cli",
+    "crates/dataslip-python",
 ]
 default-members = [
-    "crates/dcs-core",
-    "crates/dcs-connectors",
-    "crates/dcs-compare",
-    "crates/dcs-cli",
+    "crates/dataslip-core",
+    "crates/dataslip-connectors",
+    "crates/dataslip-compare",
+    "crates/dataslip-cli",
 ]
 
 [workspace.package]

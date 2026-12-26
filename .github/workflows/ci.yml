@@ -43,30 +43,30 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run pure-Rust test suite
-        run: cargo test -p dcs-core -p dcs-compare -p dcs-connectors -p dcs-cli -j 1
+        run: cargo test -p dataslip-core -p dataslip-compare -p dataslip-connectors -p dataslip-cli -j 1
 
       - name: Build release CLI binary
-        run: cargo build -p dcs-cli --release --locked
+        run: cargo build -p dataslip-cli --release --locked
 
       - name: Install maturin
         run: python -m pip install --upgrade pip maturin
 
-      - name: Build dcs-python wheel
-        working-directory: crates/dcs-python
+      - name: Build dataslip-python wheel
+        working-directory: crates/dataslip-python
         run: python -m maturin build --release --out dist
 
-      - name: Install and test dcs-python wheel
+      - name: Install and test dataslip-python wheel
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --force-reinstall crates/dcs-python/dist/*.whl
-          python crates/dcs-python/tests/test_dcs.py
+          python -m pip install --force-reinstall crates/dataslip-python/dist/*.whl
+          python crates/dataslip-python/tests/test_dataslip.py
 
-      - name: Upload dcs-python wheel artifact
+      - name: Upload dataslip-python wheel artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dcs-python-wheel-${{ matrix.os }}
-          path: crates/dcs-python/dist/*.whl
+          name: dataslip-python-wheel-${{ matrix.os }}
+          path: crates/dataslip-python/dist/*.whl
 
   postgres-integration:
     name: PostgreSQL 16 Integration & Crash-Recovery Tests
@@ -76,13 +76,13 @@ jobs:
       postgres-src:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: dcs
-          POSTGRES_PASSWORD: dcs_test_password
-          POSTGRES_DB: dcs_src
+          POSTGRES_USER: dataslip
+          POSTGRES_PASSWORD: dataslip_test_password
+          POSTGRES_DB: dataslip_src
         ports:
           - 55432:5432
         options: >-
-          --health-cmd="pg_isready -U dcs -d dcs_src"
+          --health-cmd="pg_isready -U dataslip -d dataslip_src"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=10
@@ -90,20 +90,20 @@ jobs:
       postgres-tgt:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: dcs
-          POSTGRES_PASSWORD: dcs_test_password
-          POSTGRES_DB: dcs_tgt
+          POSTGRES_USER: dataslip
+          POSTGRES_PASSWORD: dataslip_test_password
+          POSTGRES_DB: dataslip_tgt
         ports:
           - 55433:5432
         options: >-
-          --health-cmd="pg_isready -U dcs -d dcs_tgt"
+          --health-cmd="pg_isready -U dataslip -d dataslip_tgt"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=10
 
     env:
-      DCS_PG_SOURCE_URL: postgres://dcs:dcs_test_password@127.0.0.1:55432/dcs_src?sslmode=disable
-      DCS_PG_TARGET_URL: postgres://dcs:dcs_test_password@127.0.0.1:55433/dcs_tgt?sslmode=disable
+      DATASLIP_PG_SOURCE_URL: postgres://dataslip:dataslip_test_password@127.0.0.1:55432/dataslip_src?sslmode=disable
+      DATASLIP_PG_TARGET_URL: postgres://dataslip:dataslip_test_password@127.0.0.1:55433/dataslip_tgt?sslmode=disable
 
     steps:
       - name: Checkout repository
@@ -116,4 +116,4 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run PostgreSQL 16 E2E & crash-recovery suite (required)
-        run: cargo test -p dcs-connectors --test postgres_live_e2e -j 1 -- --ignored --test-threads=1 --nocapture
+        run: cargo test -p dataslip-connectors --test postgres_live_e2e -j 1 -- --ignored --test-threads=1 --nocapture

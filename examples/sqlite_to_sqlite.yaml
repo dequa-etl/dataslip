@@ -20,4 +20,4 @@ target:
 write:
   mode: Upsert
 checkpoint:
-  path: ./dcs_state.db
+  path: ./dataslip_state.db

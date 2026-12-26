@@ -4,7 +4,7 @@
 
 # Python build & cache artifacts
 /dist/
-crates/dcs-python/dist/
+crates/dataslip-python/dist/
 *.whl
 *.egg-info/
 __pycache__/
@@ -34,7 +34,7 @@ secrets*.yml
 *.sqlite-shm
 /data/
 /out/
-/dcs_state.db*
+/dataslip_state.db*
 
 # IDE / OS noise
 .vscode/

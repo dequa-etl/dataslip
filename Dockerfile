@@ -8,7 +8,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-RUN cargo build --locked --release -p dcs-cli --bin dcs
+RUN cargo build --locked --release -p dataslip-cli --bin dataslip
 
 # --- Runtime stage ---
 FROM debian:bookworm-slim AS runtime
@@ -16,15 +16,15 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --system --gid 10001 dcs \
-    && useradd --system --uid 10001 --gid dcs --home-dir /nonexistent --shell /usr/sbin/nologin dcs \
+    && groupadd --system --gid 10001 dataslip \
+    && useradd --system --uid 10001 --gid dataslip --home-dir /nonexistent --shell /usr/sbin/nologin dataslip \
     && mkdir -p /data \
-    && chown dcs:dcs /data
+    && chown dataslip:dataslip /data
 
-COPY --from=builder /app/target/release/dcs /usr/local/bin/dcs
+COPY --from=builder /app/target/release/dataslip /usr/local/bin/dataslip
 
 WORKDIR /data
-USER dcs:dcs
+USER dataslip:dataslip
 
-ENTRYPOINT ["/usr/local/bin/dcs"]
+ENTRYPOINT ["/usr/local/bin/dataslip"]
 CMD ["--help"]

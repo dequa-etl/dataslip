@@ -1,0 +1,21 @@
+[package]
+name = "dataslip-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dataslip"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+dataslip-compare = { path = "../dataslip-compare" }
+dataslip-connectors = { path = "../dataslip-connectors" }
+dataslip-core = { path = "../dataslip-core" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true

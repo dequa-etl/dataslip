@@ -1,0 +1,18 @@
+[package]
+name = "dataslip-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dataslip"
+crate-type = ["cdylib"]
+
+[dependencies]
+dataslip-compare = { path = "../dataslip-compare" }
+dataslip-connectors = { path = "../dataslip-connectors" }
+dataslip-core = { path = "../dataslip-core" }
+pyo3 = { version = "0.23", features = ["extension-module"] }
+rusqlite.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true

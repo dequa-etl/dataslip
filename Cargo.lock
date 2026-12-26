@@ -470,13 +470,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "dcs-cli"
+name = "dataslip-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "dcs-compare",
- "dcs-connectors",
- "dcs-core",
+ "dataslip-compare",
+ "dataslip-connectors",
+ "dataslip-core",
  "rusqlite",
  "serde",
  "serde_json",
@@ -486,7 +486,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dcs-compare"
+name = "dataslip-compare"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
@@ -496,7 +496,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dcs-connectors"
+name = "dataslip-connectors"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
@@ -504,7 +504,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "csv",
- "dcs-core",
+ "dataslip-core",
  "futures",
  "parquet",
  "rusqlite",
@@ -521,7 +521,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dcs-core"
+name = "dataslip-core"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
@@ -541,12 +541,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "dcs-python"
+name = "dataslip-python"
 version = "0.1.0"
 dependencies = [
- "dcs-compare",
- "dcs-connectors",
- "dcs-core",
+ "dataslip-compare",
+ "dataslip-connectors",
+ "dataslip-core",
  "pyo3",
  "rusqlite",
  "tokio",

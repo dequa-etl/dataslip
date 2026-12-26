@@ -1,8 +1,8 @@
-# dataslip (`dcs`)
+# dataslip (`dataslip`)
 
 [![CI](https://github.com/MohanRajV97/dataslip/actions/workflows/ci.yml/badge.svg)](https://github.com/MohanRajV97/dataslip/actions/workflows/ci.yml)
 
-A standalone, memory-bounded Rust data movement and comparison SDK with a CLI (`dcs`) and Python bindings (`dcs-python`).
+A standalone, memory-bounded Rust data movement and comparison SDK with a CLI (`dataslip`) and Python bindings (`dataslip-python`).
 
 - **Internal data format:** Apache Arrow `RecordBatch` streams
 - **Execution model:** Batch-by-batch streaming with bounded `mpsc` channels and separate reader/writer `MemoryBudget` headroom
@@ -14,11 +14,11 @@ A standalone, memory-bounded Rust data movement and comparison SDK with a CLI (`
 
 | Crate | Purpose |
 |---|---|
-| `crates/dcs-core` | Traits, `CanonicalSchema`, `MemoryBudget`, `SecretValue`, `auto_match`, `transforms`, `SqliteCheckpointStore` (WAL), `TransferEngine` (Full Load, Incremental, `resume_full_load`) |
-| `crates/dcs-connectors` | Native `sqlite` (`rusqlite`), local `parquet_file` (`zstd`/`snappy`/`none`, incl. `Dictionary` types), `csv_file`, `json_file` (NDJSON), and `postgres` (`tokio-postgres` + `rustls` TLS; Docker `postgres:16-alpine` E2E verified, remote staging pending) |
-| `crates/dcs-compare` | Cross-DB comparison core: Tier 1 modular 64-bit fingerprint short-circuit, Tier 3 O(1)-memory two-cursor sorted merge-join diff, `chunk_keys` |
-| `crates/dcs-cli` | Standalone `dcs` binary (`transfer`, `inspect`, `status`, `cleanup`, `compare`) |
-| `crates/dcs-python` | Standalone PyO3 Python wheel (`dcs.canonical_hash`, `dcs.compare_sorted_hashes`, `dcs.inspect_sqlite`, `dcs.compare_sqlite_tables`, `dcs.transfer_sqlite_to_parquet`, `dcs.transfer_sqlite_to_sqlite`) |
+| `crates/dataslip-core` | Traits, `CanonicalSchema`, `MemoryBudget`, `SecretValue`, `auto_match`, `transforms`, `SqliteCheckpointStore` (WAL), `TransferEngine` (Full Load, Incremental, `resume_full_load`) |
+| `crates/dataslip-connectors` | Native `sqlite` (`rusqlite`), local `parquet_file` (`zstd`/`snappy`/`none`, incl. `Dictionary` types), `csv_file`, `json_file` (NDJSON), and `postgres` (`tokio-postgres` + `rustls` TLS; Docker `postgres:16-alpine` E2E verified, remote staging pending) |
+| `crates/dataslip-compare` | Cross-DB comparison core: Tier 1 modular 64-bit fingerprint short-circuit, Tier 3 O(1)-memory two-cursor sorted merge-join diff, `chunk_keys` |
+| `crates/dataslip-cli` | Standalone `dataslip` binary (`transfer`, `inspect`, `status`, `cleanup`, `compare`) |
+| `crates/dataslip-python` | Standalone PyO3 Python wheel (`dataslip.canonical_hash`, `dataslip.compare_sorted_hashes`, `dataslip.inspect_sqlite`, `dataslip.compare_sqlite_tables`, `dataslip.transfer_sqlite_to_parquet`, `dataslip.transfer_sqlite_to_sqlite`) |
 
 ---
 
@@ -31,40 +31,40 @@ cargo test --workspace -j 1
 
 ### 2. Run the CLI
 ```bash
-cargo run -p dcs-cli -- --help
-cargo run -p dcs-cli -- transfer --config examples/sqlite_to_parquet.yaml --dry-run
+cargo run -p dataslip-cli -- --help
+cargo run -p dataslip-cli -- transfer --config examples/sqlite_to_parquet.yaml --dry-run
 ```
 
 ### 3. Run with Docker
-The container image is built as a multi-stage `rust:1-bookworm` -> `debian:bookworm-slim` image with `/usr/local/bin/dcs` running as non-root user `dcs:dcs` and working directory `/data`.
+The container image is built as a multi-stage `rust:1-bookworm` -> `debian:bookworm-slim` image with `/usr/local/bin/dataslip` running as non-root user `dataslip:dataslip` and working directory `/data`.
 
 ```bash
 # Build the image
-docker build -t dcs:latest .
+docker build -t dataslip:latest .
 
 # Inspect CLI help
-docker run --rm dcs:latest --help
+docker run --rm dataslip:latest --help
 
 # Execute a transfer against mounted local data
-docker run --rm -v "$(pwd):/data" dcs:latest \
+docker run --rm -v "$(pwd):/data" dataslip:latest \
   transfer --config examples/sqlite_to_parquet.yaml --dry-run
 ```
 
 ### 4. Build & install the Python wheel
 ```bash
-cd crates/dcs-python
+cd crates/dataslip-python
 python -m pip install maturin
 python -m maturin build --release --out dist
-python -m pip install dist/dcs-*.whl
+python -m pip install dist/dataslip-*.whl
 ```
 
 ```python
-import dcs
+import dataslip
 
-h1 = dcs.canonical_hash(["100", "alice"])
-h2 = dcs.canonical_hash(["200", "alice"])
+h1 = dataslip.canonical_hash(["100", "alice"])
+h2 = dataslip.canonical_hash(["200", "alice"])
 
-report = dcs.compare_sorted_hashes(
+report = dataslip.compare_sorted_hashes(
     source=[("k1", h1[0], h1[1]), ("k2", h1[0], h1[1])],
     target=[("k1", h1[0], h1[1]), ("k2", h2[0], h2[1])],
 )
@@ -74,14 +74,14 @@ print(report)
 
 ---
 
-## `dcs` CLI Subcommand Reference
+## `dataslip` CLI Subcommand Reference
 
-All subcommands emit structured JSON on success and exit non-zero via `DcsError::exit_code()` on failure.
+All subcommands emit structured JSON on success and exit non-zero via `DataslipError::exit_code()` on failure.
 
 ### `transfer`
 Execute a full or incremental data transfer from a YAML job config.
 ```bash
-dcs transfer --config <path> [OPTIONS]
+dataslip transfer --config <path> [OPTIONS]
 ```
 | Flag | Default | Description |
 |---|---|---|
@@ -101,7 +101,7 @@ Supported YAML connector values: `sqlite`, `parquet`, `csv`, `ndjson` (alias `js
 ### `inspect`
 Inspect connector capabilities and run schema auto-matching between source and target.
 ```bash
-dcs inspect (--source-path <PATH> | --source-env <ENV>) \
+dataslip inspect (--source-path <PATH> | --source-env <ENV>) \
             (--target-path <PATH> | --target-env <ENV>) \
             --table <NAME> [--target-table <NAME>] [--auto-match normalized]
 ```
@@ -110,23 +110,23 @@ dcs inspect (--source-path <PATH> | --source-env <ENV>) \
 ### `status`
 Query checkpoint state for a job stored in the SQLite checkpoint database.
 ```bash
-dcs status --checkpoint <DB_PATH> --job <JOB_ID>
+dataslip status --checkpoint <DB_PATH> --job <JOB_ID>
 ```
 
 ### `cleanup`
-List orphaned `_dcs_stage_*` staging tables from stale jobs recorded in the checkpoint database, or drop them safely from a target SQLite DB with `--apply` (enforces strict `_dcs_stage_` prefix guard).
+List orphaned `_dataslip_stage_*` staging tables from stale jobs recorded in the checkpoint database, or drop them safely from a target SQLite DB with `--apply` (enforces strict `_dataslip_stage_` prefix guard).
 ```bash
 # Dry run (default)
-dcs cleanup --checkpoint <DB_PATH> [--stale-after-ms 3600000]
+dataslip cleanup --checkpoint <DB_PATH> [--stale-after-ms 3600000]
 
 # Apply drops against target SQLite DB
-dcs cleanup --checkpoint <DB_PATH> --stale-after-ms 3600000 --apply --target-path <TARGET_DB>
+dataslip cleanup --checkpoint <DB_PATH> --stale-after-ms 3600000 --apply --target-path <TARGET_DB>
 ```
 
 ### `compare`
 Compare two SQLite tables using Tier 1 modular 64-bit fingerprint short-circuit and Tier 3 sorted merge-join diff (prints report and up to 25 sample diffs).
 ```bash
-dcs compare \
+dataslip compare \
   --source-path <SRC_DB> \
   --target-path <TGT_DB> \
   --source-table <TABLE> \
@@ -164,7 +164,7 @@ See [PRODUCTION_CHECKLIST.md](PRODUCTION_CHECKLIST.md) for full release gates.
 
 Reproduce:
 ```bash
-cargo test --release -p dcs-connectors --test full_load_e2e test_benchmark_100k_rows_batch_streaming_sqlite_to_parquet -- --nocapture
+cargo test --release -p dataslip-connectors --test full_load_e2e test_benchmark_100k_rows_batch_streaming_sqlite_to_parquet -- --nocapture
 ```
 
 ---
