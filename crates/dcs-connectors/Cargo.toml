@@ -1,0 +1,28 @@
+[package]
+name = "dcs-connectors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arrow-array.workspace = true
+arrow-schema.workspace = true
+async-trait.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+csv.workspace = true
+dcs-core = { path = "../dcs-core" }
+futures.workspace = true
+parquet.workspace = true
+rusqlite.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-postgres = { workspace = true, features = ["with-uuid-1", "with-chrono-0_4"] }
+tokio-postgres-rustls = "0.13"
+tokio-util.workspace = true
+uuid.workspace = true
+webpki-roots = "0.26"
+
+[dev-dependencies]
+tempfile.workspace = true

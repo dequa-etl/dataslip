@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dcs-core",
+    "crates/dcs-connectors",
+    "crates/dcs-compare",
+    "crates/dcs-cli",
+    "crates/dcs-python",
+]
+default-members = [
+    "crates/dcs-core",
+    "crates/dcs-connectors",
+    "crates/dcs-compare",
+    "crates/dcs-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+arrow-array = "53"
+arrow-schema = "53"
+async-trait = "0.1"
+clap = { version = "4", features = ["derive"] }
+csv = "1"
+futures = "0.3"
+hex = "0.4"
+parquet = { version = "53", default-features = false, features = ["arrow", "zstd", "snap"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "fs", "signal"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid = { version = "1", features = ["v4"] }

@@ -1,0 +1,22 @@
+job: orders_export
+source:
+  connector: sqlite
+  path: ./data/source.db
+  table: orders
+  include_columns:
+    - order_id
+    - customer
+    - amount
+  filters:
+    - column: is_active
+      op: Eq
+      value: 1
+target:
+  connector: parquet
+  path: ./out/orders.parquet
+  table: orders.parquet
+  create_if_missing: true
+write:
+  mode: TruncateLoad
+checkpoint:
+  path: ./dcs_state.db

@@ -1,0 +1,178 @@
+# Data_Compare_SDK (`dcs`)
+
+[![CI](https://github.com/<OWNER>/<REPO>/actions/workflows/ci.yml/badge.svg)](https://github.com/<OWNER>/<REPO>/actions/workflows/ci.yml)
+<!-- Replace <OWNER>/<REPO> above with your GitHub repository slug once published. -->
+
+A standalone, memory-bounded Rust data movement and comparison SDK with a CLI (`dcs`) and Python bindings (`dcs-python`).
+
+- **Internal data format:** Apache Arrow `RecordBatch` streams
+- **Execution model:** Batch-by-batch streaming with bounded `mpsc` channels and separate reader/writer `MemoryBudget` headroom
+- **Zero app coupling:** Embeddable from Rust, Python, Docker, shell scripts, CI, or any orchestrator
+
+---
+
+## Workspace Layout
+
+| Crate | Purpose |
+|---|---|
+| `crates/dcs-core` | Traits, `CanonicalSchema`, `MemoryBudget`, `SecretValue`, `auto_match`, `transforms`, `SqliteCheckpointStore` (WAL), `TransferEngine` (Full Load, Incremental, `resume_full_load`) |
+| `crates/dcs-connectors` | Native `sqlite` (`rusqlite`), local `parquet_file` (`zstd`/`snappy`/`none`, incl. `Dictionary` types), `csv_file`, `json_file` (NDJSON), and `postgres` (`tokio-postgres` + `rustls` TLS; Docker `postgres:16-alpine` E2E verified, remote staging pending) |
+| `crates/dcs-compare` | Cross-DB comparison core: Tier 1 modular 64-bit fingerprint short-circuit, Tier 3 O(1)-memory two-cursor sorted merge-join diff, `chunk_keys` |
+| `crates/dcs-cli` | Standalone `dcs` binary (`transfer`, `inspect`, `status`, `cleanup`, `compare`) |
+| `crates/dcs-python` | Standalone PyO3 Python wheel (`dcs.canonical_hash`, `dcs.compare_sorted_hashes`, `dcs.inspect_sqlite`, `dcs.compare_sqlite_tables`, `dcs.transfer_sqlite_to_parquet`, `dcs.transfer_sqlite_to_sqlite`) |
+
+---
+
+## Quick Start
+
+### 1. Run all Rust tests
+```bash
+cargo test --workspace -j 1
+```
+
+### 2. Run the CLI
+```bash
+cargo run -p dcs-cli -- --help
+cargo run -p dcs-cli -- transfer --config examples/sqlite_to_parquet.yaml --dry-run
+```
+
+### 3. Run with Docker
+The container image is built as a multi-stage `rust:1-bookworm` -> `debian:bookworm-slim` image with `/usr/local/bin/dcs` running as non-root user `dcs:dcs` and working directory `/data`.
+
+```bash
+# Build the image
+docker build -t dcs:latest .
+
+# Inspect CLI help
+docker run --rm dcs:latest --help
+
+# Execute a transfer against mounted local data
+docker run --rm -v "$(pwd):/data" dcs:latest \
+  transfer --config examples/sqlite_to_parquet.yaml --dry-run
+```
+
+### 4. Build & install the Python wheel
+```bash
+cd crates/dcs-python
+python -m pip install maturin
+python -m maturin build --release --out dist
+python -m pip install dist/dcs-*.whl
+```
+
+```python
+import dcs
+
+h1 = dcs.canonical_hash(["100", "alice"])
+h2 = dcs.canonical_hash(["200", "alice"])
+
+report = dcs.compare_sorted_hashes(
+    source=[("k1", h1[0], h1[1]), ("k2", h1[0], h1[1])],
+    target=[("k1", h1[0], h1[1]), ("k2", h2[0], h2[1])],
+)
+print(report)
+# {'total_source_rows': 2, 'total_target_rows': 2, 'matched_rows': 1, ...}
+```
+
+---
+
+## `dcs` CLI Subcommand Reference
+
+All subcommands emit structured JSON on success and exit non-zero via `DcsError::exit_code()` on failure.
+
+### `transfer`
+Execute a full or incremental data transfer from a YAML job config.
+```bash
+dcs transfer --config <path> [OPTIONS]
+```
+| Flag | Default | Description |
+|---|---|---|
+| `--config <PATH>` | required | Path to YAML job configuration file |
+| `--resume <JOB_ID>` | — | Resume a previous job from checkpoint |
+| `--force-restart` | `false` | Force a fresh run instead of resuming |
+| `--job-id <ID>` | — | Override job ID |
+| `--create-table` | `false` | Create target table if missing |
+| `--allow-partial-ddl` | `false` | Allow partial DDL application when creating target |
+| `--dry-run` | `false` | Validate config and plan without writing data |
+| `--limit <N>` | — | Limit number of transferred rows |
+| `--auto-approve-mapping` | `false` | Auto-approve inferred column mappings |
+| `--max-arrow-memory-mb <MB>` | `512` | Upper bound for Arrow batch memory budget |
+
+Supported YAML connector values: `sqlite`, `parquet`, `csv`, `ndjson` (alias `json`), `postgres` (via `uri_env`).
+
+### `inspect`
+Inspect connector capabilities and run schema auto-matching between source and target.
+```bash
+dcs inspect (--source-path <PATH> | --source-env <ENV>) \
+            (--target-path <PATH> | --target-env <ENV>) \
+            --table <NAME> [--target-table <NAME>] [--auto-match normalized]
+```
+`--auto-match` accepts: `exact`, `normalized` (default), `synonyms`, `fuzzy`.
+
+### `status`
+Query checkpoint state for a job stored in the SQLite checkpoint database.
+```bash
+dcs status --checkpoint <DB_PATH> --job <JOB_ID>
+```
+
+### `cleanup`
+List orphaned `_dcs_stage_*` staging tables from stale jobs recorded in the checkpoint database, or drop them safely from a target SQLite DB with `--apply` (enforces strict `_dcs_stage_` prefix guard).
+```bash
+# Dry run (default)
+dcs cleanup --checkpoint <DB_PATH> [--stale-after-ms 3600000]
+
+# Apply drops against target SQLite DB
+dcs cleanup --checkpoint <DB_PATH> --stale-after-ms 3600000 --apply --target-path <TARGET_DB>
+```
+
+### `compare`
+Compare two SQLite tables using Tier 1 modular 64-bit fingerprint short-circuit and Tier 3 sorted merge-join diff (prints report and up to 25 sample diffs).
+```bash
+dcs compare \
+  --source-path <SRC_DB> \
+  --target-path <TGT_DB> \
+  --source-table <TABLE> \
+  [--target-table <TABLE>] \
+  --keys <COL1,COL2> \
+  --columns <COL1,COL2>
+```
+
+---
+
+## Connector Matrix
+
+| Connector | Source | Sink | Status | Notes |
+|---|:---:|:---:|---|---|
+| `sqlite` | Yes | Yes | **Verified local** | Native `rusqlite` (`bundled`); `Append`, `Upsert`, `TruncateLoad`, `StagingSwap`, range partitioning, watermark extraction |
+| `parquet` | Yes | Yes | **Verified local** | Local Apache Parquet (`zstd` / `snappy` / `none` compression) |
+| `csv` | Yes | Yes | **Verified local** | Local CSV reader/writer |
+| `ndjson` (`json`) | Yes | Yes | **Verified local** | Local newline-delimited JSON reader/writer |
+| `postgres` | Yes | Yes | **Verified local Docker (`4/4`) / staging pending** | Streaming `query_raw`, snapshot-holding `Client` with epoch validation & `COMMIT;`, `COPY FROM STDIN`, `Upsert`, `StagingSwap` resume, `fetch_max_watermark`, `sslmode` TLS (`rustls` + `webpki-roots`), connect timeout. Verified 4/4 E2E against `postgres:16-alpine` (`docker-compose.test.yml`); remote staging TLS `verify-full` & failover still pending |
+| `mysql` / `mssql` | Planned | Planned | **Not yet implemented** | Planned isolated connector crates |
+| `Snowflake` / `Databricks` / `BigQuery` | Planned | Planned | **Not yet implemented** | Planned optional ADBC connectors |
+| `S3` / `GCS` / `Azure Blob` | Planned | Planned | **Not yet implemented** | Live object storage staging verification pending |
+
+See [PRODUCTION_CHECKLIST.md](PRODUCTION_CHECKLIST.md) for full release gates.
+
+---
+
+## Measured Benchmark (Windows x64, `--release`)
+
+| Workload | Rows | Elapsed | Throughput | Peak Arrow Memory |
+|---|---:|---:|---:|---:|
+| `SQLite -> Parquet (zstd)`, batch=10,000 | 100,000 | `0.039s` | `2,542,142 rows/s` (`106.8 MB/s`) | `1.76 MB` |
+| `Parquet (6.63 GB, 190 cols) -> Parquet (zstd)`, cap=`512 MB` | 11,363,762 | `136.5s` | `83,253 rows/s` (`175.9 MB/s` Arrow) | `350.4 MB` |
+
+Reproduce:
+```bash
+cargo test --release -p dcs-connectors --test full_load_e2e test_benchmark_100k_rows_batch_streaming_sqlite_to_parquet -- --nocapture
+```
+
+---
+
+## Design Docs & Plans
+
+- [Production Readiness Checklist](PRODUCTION_CHECKLIST.md)
+- [Phase 1 Unified Data-Plane Design](docs/superpowers/specs/2026-12-25-unified-data-plane-sdk-design.md)
+- [Phase 2 Cross-DB Data Compare Design](docs/superpowers/specs/2026-12-25-phase-2-data-compare-design.md)
+- [Milestone 1 Core Foundation Plan](docs/superpowers/plans/2026-12-25-milestone-1-core-foundation.md)
+- [Milestone 2 Connectors & Full Load Plan](docs/superpowers/plans/2026-12-25-milestone-2-connectors-full-load.md)

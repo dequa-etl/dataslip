@@ -1,0 +1,30 @@
+# Build outputs
+target/
+**/dist/
+**/*.whl
+**/*.egg-info/
+
+# Python caches
+**/__pycache__/
+**/.pytest_cache/
+**/*.pyc
+
+# Local data & checkpoint artifacts
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.parquet
+*.csv
+*.ndjson
+*.log
+
+# VCS, CI & docs
+.git/
+.github/
+docs/
+
+# Secrets & local env
+.env
+.env.*

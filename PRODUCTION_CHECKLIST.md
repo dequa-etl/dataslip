@@ -1,0 +1,78 @@
+# Production Readiness Checklist
+
+This checklist tracks what is **verified locally** in `Data_Compare_SDK` and what **still requires live staging verification** before promoting a connector or deployment target to production.
+
+---
+
+## 1. Verified Locally (Current Release Gates)
+
+- [x] **SQLite connector (`sqlite`)** — Native `rusqlite` (`bundled`) connector supporting full load, incremental watermark extraction, range partitioning, and write modes (`Append`, `Upsert`, `TruncateLoad`, `StagingSwap`).
+- [x] **Local Parquet connector (`parquet_file`)** — Arrow/Parquet streaming read/write with `zstd`, `snappy`, and `none` compression, including `DataType::Dictionary(_, value)` unwrapping (verified on a real `6.63 GB`, `11,363,762` rows × `190` columns Parquet file capped at `512 MB` Arrow memory → `350.4 MB` peak).
+- [x] **CSV connector (`csv_file`)** — Local CSV source and sink connector wired into `dcs-connectors` and `dcs-cli`.
+- [x] **NDJSON connector (`json_file`)** — Local NDJSON/JSON source and sink connector wired into `dcs-connectors` and `dcs-cli`.
+- [x] **Cross-DB comparison core (`dcs-compare`)** — Tier 1 modular 64-bit fingerprint short-circuit, Tier 3 O(1)-memory two-cursor sorted merge-join diff, and `chunk_keys`.
+- [x] **Standalone CLI (`dcs-cli`)** — `dcs` binary exposing `transfer`, `inspect`, `status`, `cleanup`, and `compare` subcommands with structured JSON output and `DcsError::exit_code()` exit codes.
+- [x] **Python bindings (`dcs-python`)** — PyO3 wheel built via `maturin` (`dcs.canonical_hash`, `dcs.compare_sorted_hashes`, `dcs.inspect_sqlite`, `dcs.compare_sqlite_tables`, `dcs.transfer_sqlite_to_parquet`, `dcs.transfer_sqlite_to_sqlite`), `crates/dcs-python/tests/test_dcs.py` passing (**11/11 tests**).
+- [x] **100K release benchmark** — `SQLite -> Parquet (zstd)`, batch=10,000, Windows x64 `--release`: `0.039s`, `2,542,142 rows/s` (`106.8 MB/s`), `1.76 MB` peak Arrow memory.
+
+Reproduce benchmark:
+```bash
+cargo test --release -p dcs-connectors --test full_load_e2e test_benchmark_100k_rows_batch_streaming_sqlite_to_parquet -- --nocapture
+```
+
+---
+
+## 2. Current Hardening Round & Pre-Release Gates
+
+### Completed Repo Hardening Items
+- [x] **Signal handling (`tokio/signal`)** — Graceful cancellation wired in `dcs-cli` (Windows `ctrl_c()` and Unix `SIGTERM` compiled on Linux in `dcs:local`).
+- [x] **PostgreSQL snapshot hygiene** — Snapshot epoch validation and `COMMIT;` on snapshot teardown wired and live-tested on `postgres:16-alpine` in `crates/dcs-connectors/src/postgres.rs`.
+- [x] **Local PostgreSQL test harness** — `docker-compose.test.yml` added with `postgres-src` (`localhost:55432`) and `postgres-tgt` (`localhost:55433`) using `postgres:16-alpine` and `pg_isready` healthchecks.
+
+### Verified in Hardening Round
+- [x] **Rust workspace tests (`cargo test --workspace -j 1`)** — **53 passed / 0 failed / 4 ignored** (`postgres_live_e2e` verified separately below; **0 warnings** across workspace, incl. new `test_arrow_to_canonical_unwraps_dictionary_types`).
+- [x] **Live PostgreSQL 16 Docker E2E (`postgres_live_e2e`)** — **4 passed / 0 failed** in `2.57s` against `postgres:16-alpine` (`describe_table`/exact wire types, snapshot isolation, `COPY`/`Upsert`/`StagingSwap` with resume, `fetch_max_watermark`/incremental sync).
+- [x] **Python SDK tests (`python crates/dcs-python/tests/test_dcs.py`)** — **11 passed / 0 failed** (`0.341s`) against rebuilt `dist/dcs-0.1.0-cp313-cp313-win_amd64.whl` (includes `DataType::Dictionary` fix).
+- [x] **`dcs-core` incremental watermark & lookback hardening** — Full composite watermark predicates, `lookback_seconds` subtraction on temporal leading watermark, and post-finalize commit ordering (`transforms_transfer_test`: 4/4).
+- [x] **`dcs-compare` collision-free composite-key encoding** — Added `encode_composite_key` (length-prefixed `N;` / `{len}:{s};`) reused by `dcs-cli` and `dcs-python` (`dcs-compare` unit: 5/5).
+- [x] **`dcs-connectors` PostgreSQL TLS, connect timeout & wire types** — `sslmode` TLS (`rustls` + `webpki-roots`), configurable connect timeout, expanded wire decoding/encoding (`INT2`/`INT4`/`FLOAT4`/`FLOAT8`/`BOOL`/`UUID`/`DATE`/`TIMESTAMPTZ`/`JSON`/`JSONB`), and typed `NULL`s in `Upsert` *(code-level + unit tests only; still requires live staging DB verification)*.
+- [x] **`dcs-cli` Unix `SIGTERM` & SQLite Tier 1 pushdown** — Graceful container stop signal handling and Tier 1 fingerprint short-circuit before full `Vec<KeyHash>` load (`dcs-cli` unit: 7/7).
+- [x] **`dcs-python` shared Tokio runtime, GIL release & Tier 1 pushdown** — `OnceLock<Runtime>` reuse, `py.allow_threads(...)`, and Tier 1 short-circuit in `compare_sqlite_tables` (`test_dcs.py`: 11/11).
+
+### Packaging & Release Gates
+- [ ] **GitHub Actions CI green on both OSes** — `.github/workflows/ci.yml` passes `cargo check --workspace --all-targets`, `cargo test --workspace -j 1`, and `dcs-python` wheel build on `ubuntu-latest` and `windows-latest`.
+- [x] **Docker image built & smoke-tested** — Built `dcs:local` (`38.3 MB` compressed / `154 MB` on disk, **0 warnings**); verified `dcs --help` exits `0` and container runs as non-root `uid=10001(dcs) gid=10001(dcs)` *(OS CVE scan still recommended before registry publish)*.
+- [ ] **End-to-end Python smoke test** — Install freshly built `dcs-*.whl` in a clean virtualenv and verify all public functions pass.
+- [ ] **Checkpoint recovery drill** — Simulate mid-transfer interruption and confirm `dcs transfer --resume <job_id>` completes without duplicate or dropped rows.
+- [ ] **Stale staging cleanup verification** — Confirm `dcs cleanup` accurately identifies orphaned `_dcs_stage_*` tables before any destructive drop in production.
+- [ ] **Secrets handling check** — Verify credentials are injected solely via environment variables (`uri_env` / `EnvSecretProvider`) or external secret managers and never committed to YAML configs.
+- [ ] **License & notices review** — Confirm all transitive dependencies remain compatible with `Apache-2.0`.
+
+---
+
+## 3. Requires Live Cloud / DB Staging Verification (NOT Yet Production-Verified)
+
+Do **not** treat the following targets as production-ready until validated against live staging instances with real network latency, auth, TLS, types, and failure recovery:
+
+- [ ] **Live PostgreSQL (Staging / Cloud)** — Local Docker `postgres:16-alpine` E2E is **verified (4/4 passed)** via:
+  ```bash
+  docker compose -f docker-compose.test.yml up -d --wait && cargo test -p dcs-connectors --test postgres_live_e2e -j 1 -- --ignored --test-threads=1
+  ```
+  Still required before promoting PostgreSQL to production-supported:
+  - Validate against a real staging instance (network latency, TLS `verify-full`, failover, and large-volume throughput).
+- [ ] **Live MySQL** — Dedicated connector crate not yet implemented/verified against live MySQL 8.x.
+- [ ] **Live MSSQL (SQL Server)** — Dedicated connector crate not yet implemented/verified against live SQL Server.
+- [ ] **Snowflake** — Optional ADBC connector not yet verified against live Snowflake warehouse (auth, key-pair/OAuth, micro-partition/stage throughput).
+- [ ] **Databricks** — Optional ADBC connector not yet verified against live Databricks SQL warehouse / Unity Catalog.
+- [ ] **BigQuery** — Optional ADBC connector not yet verified against live BigQuery Storage Read/Write APIs and IAM.
+- [ ] **Cloud Object Storage (`S3` / `GCS` / `Azure Blob`)** — Local Parquet/CSV/NDJSON connectors are verified on local filesystem only; multipart upload, retry/backoff, IAM/RBAC, and eventual-consistency handling on S3, GCS, and Azure Blob require live staging tests.
+
+---
+
+## 4. Operational Readiness Checklist
+
+- [ ] Dedicated persistent volume mounted for SQLite checkpoint DB (WAL mode requires POSIX/local filesystem; avoid NFS/SMB for WAL files).
+- [ ] Automated checkpoint DB backup and retention policy defined.
+- [ ] Memory limit explicitly configured via `--max-arrow-memory-mb` sized below container memory limit.
+- [ ] Structured JSON stdout/stderr routed to log aggregation with alerting on non-zero exit codes.
+- [ ] Rollback / version-pinning procedure documented for both the `dcs` container image tag and `dcs` Python wheel version.
