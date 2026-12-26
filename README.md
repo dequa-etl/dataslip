@@ -132,7 +132,8 @@ dcs compare \
   --source-table <TABLE> \
   [--target-table <TABLE>] \
   --keys <COL1,COL2> \
-  --columns <COL1,COL2>
+  --columns <COL1,COL2> \
+  [--fail-on-drift]
 ```
 
 ---

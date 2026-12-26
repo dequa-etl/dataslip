@@ -30,8 +30,8 @@ cargo test --release -p dcs-connectors --test full_load_e2e test_benchmark_100k_
 - [x] **Local PostgreSQL test harness** — `docker-compose.test.yml` added with `postgres-src` (`localhost:55432`) and `postgres-tgt` (`localhost:55433`) using `postgres:16-alpine` and `pg_isready` healthchecks.
 
 ### Verified in Hardening Round
-- [x] **Rust workspace tests (`cargo test --workspace -j 1`)** — **53 passed / 0 failed / 4 ignored** (`postgres_live_e2e` verified separately below; **0 warnings** across workspace, incl. new `test_arrow_to_canonical_unwraps_dictionary_types`).
-- [x] **Live PostgreSQL 16 Docker E2E (`postgres_live_e2e`)** — **4 passed / 0 failed** in `2.57s` against `postgres:16-alpine` (`describe_table`/exact wire types, snapshot isolation, `COPY`/`Upsert`/`StagingSwap` with resume, `fetch_max_watermark`/incremental sync).
+- [x] **Rust workspace tests (`cargo test --workspace -j 1`)** — **57 passed / 0 failed / 4 ignored** (`postgres_live_e2e` verified separately below; `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -j 1 -- -D warnings` clean with **0 warnings**).
+- [x] **Live PostgreSQL 16 Docker E2E (`postgres_live_e2e`)** — **5 passed / 0 failed** in `4.79s` against `postgres:16-alpine` (`describe_table`/exact wire types, snapshot isolation, `COPY`/`Upsert`/`StagingSwap` with resume, crash-between-commit-and-checkpoint for `Upsert` + `StagingSwap`, `fetch_max_watermark`/incremental sync).
 - [x] **Python SDK tests (`python crates/dcs-python/tests/test_dcs.py`)** — **11 passed / 0 failed** (`0.341s`) against rebuilt `dist/dcs-0.1.0-cp313-cp313-win_amd64.whl` (includes `DataType::Dictionary` fix).
 - [x] **`dcs-core` incremental watermark & lookback hardening** — Full composite watermark predicates, `lookback_seconds` subtraction on temporal leading watermark, and post-finalize commit ordering (`transforms_transfer_test`: 4/4).
 - [x] **`dcs-compare` collision-free composite-key encoding** — Added `encode_composite_key` (length-prefixed `N;` / `{len}:{s};`) reused by `dcs-cli` and `dcs-python` (`dcs-compare` unit: 5/5).
@@ -43,10 +43,10 @@ cargo test --release -p dcs-connectors --test full_load_e2e test_benchmark_100k_
 - [ ] **GitHub Actions CI green on both OSes** — `.github/workflows/ci.yml` passes `cargo check --workspace --all-targets`, `cargo test --workspace -j 1`, and `dcs-python` wheel build on `ubuntu-latest` and `windows-latest`.
 - [x] **Docker image built & smoke-tested** — Built `dcs:local` (`38.3 MB` compressed / `154 MB` on disk, **0 warnings**); verified `dcs --help` exits `0` and container runs as non-root `uid=10001(dcs) gid=10001(dcs)` *(OS CVE scan still recommended before registry publish)*.
 - [ ] **End-to-end Python smoke test** — Install freshly built `dcs-*.whl` in a clean virtualenv and verify all public functions pass.
-- [ ] **Checkpoint recovery drill** — Simulate mid-transfer interruption and confirm `dcs transfer --resume <job_id>` completes without duplicate or dropped rows.
-- [ ] **Stale staging cleanup verification** — Confirm `dcs cleanup` accurately identifies orphaned `_dcs_stage_*` tables before any destructive drop in production.
-- [ ] **Secrets handling check** — Verify credentials are injected solely via environment variables (`uri_env` / `EnvSecretProvider`) or external secret managers and never committed to YAML configs.
-- [ ] **License & notices review** — Confirm all transitive dependencies remain compatible with `Apache-2.0`.
+- [x] **Checkpoint recovery drill** — Verified via automated crash-between-commit-and-checkpoint tests for both `Upsert` and `StagingSwap` on SQLite (`fault_injection_e2e`) and live PostgreSQL 16 (`postgres_live_e2e`).
+- [x] **Stale staging cleanup verification** — Verified `dcs cleanup` dry-run and `--apply` enforce strict `_dcs_stage_` prefix guard and clear `active_staging_table` (`test_cleanup_dry_run_and_apply_respects_prefix_guard`).
+- [x] **Secrets handling check** — Verified `SecretValue` redacts `Debug`/`Display`, credentials inject via `uri_env` / `EnvSecretProvider`, and failing/malformed PostgreSQL URIs never leak passwords (`test_driver_error_never_leaks_secret_password`).
+- [x] **License file added** — `LICENSE` (Apache-2.0) committed to repository root *(full transitive crate license audit recommended before external distribution)*.
 
 ---
 

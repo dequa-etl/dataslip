@@ -105,6 +105,9 @@ enum Commands {
         keys: Vec<String>,
         #[arg(long, value_delimiter = ',')]
         columns: Vec<String>,
+        /// Exit with code 1 if any drift (mismatch or missing rows) is detected
+        #[arg(long)]
+        fail_on_drift: bool,
     },
 }
 
@@ -465,7 +468,11 @@ fn build_sink(spec: &EndpointSpec) -> Result<Arc<dyn SinkConnector>, DcsError> {
     }
 }
 
-async fn run(cli: Cli) -> Result<(), DcsError> {
+fn report_has_drift(report: &dcs_compare::CompareReport) -> bool {
+    report.value_mismatches > 0 || report.missing_in_source > 0 || report.missing_in_target > 0
+}
+
+async fn run(cli: Cli) -> Result<ExitCode, DcsError> {
     match cli.command {
         Commands::Transfer {
             config,
@@ -565,7 +572,7 @@ async fn run(cli: Cli) -> Result<(), DcsError> {
                 "{}",
                 serde_json::to_string_pretty(&report).map_err(|e| DcsError::Io(e.to_string()))?
             );
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Status { checkpoint, job } => {
             let ckpt = SqliteCheckpointStore::open(&checkpoint)?;
@@ -577,7 +584,7 @@ async fn run(cli: Cli) -> Result<(), DcsError> {
                 "{}",
                 serde_json::to_string_pretty(&rec).map_err(|e| DcsError::Io(e.to_string()))?
             );
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Cleanup {
             checkpoint,
@@ -591,7 +598,7 @@ async fn run(cli: Cli) -> Result<(), DcsError> {
                 "{}",
                 serde_json::to_string_pretty(&out).map_err(|e| DcsError::Io(e.to_string()))?
             );
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Inspect {
             source_env,
@@ -689,7 +696,7 @@ async fn run(cli: Cli) -> Result<(), DcsError> {
                 "{}",
                 serde_json::to_string_pretty(&out).map_err(|e| DcsError::Io(e.to_string()))?
             );
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Compare {
             source_path,
@@ -698,6 +705,7 @@ async fn run(cli: Cli) -> Result<(), DcsError> {
             target_table,
             keys,
             columns,
+            fail_on_drift,
         } => {
             if keys.is_empty() {
                 return Err(DcsError::ConfigInvalid(
@@ -713,6 +721,7 @@ async fn run(cli: Cli) -> Result<(), DcsError> {
                 &keys,
                 &columns,
             )?;
+            let drifted = report_has_drift(&report);
             let out = serde_json::json!({
                 "report": report,
                 "sample_diffs": sample_diffs,
@@ -721,7 +730,11 @@ async fn run(cli: Cli) -> Result<(), DcsError> {
                 "{}",
                 serde_json::to_string_pretty(&out).map_err(|e| DcsError::Io(e.to_string()))?
             );
-            Ok(())
+            if fail_on_drift && drifted {
+                Ok(ExitCode::from(1))
+            } else {
+                Ok(ExitCode::SUCCESS)
+            }
         }
     }
 }
@@ -730,7 +743,7 @@ async fn run(cli: Cli) -> Result<(), DcsError> {
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::from(err.exit_code())
@@ -1068,5 +1081,50 @@ schema:
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_compare_fail_on_drift_flag_and_helper() {
+        let cli = Cli::try_parse_from([
+            "dcs",
+            "compare",
+            "--source-path",
+            "a.db",
+            "--target-path",
+            "b.db",
+            "--source-table",
+            "t",
+            "--keys",
+            "id",
+            "--columns",
+            "name",
+            "--fail-on-drift",
+        ])
+        .expect("parse compare --fail-on-drift");
+        assert!(matches!(
+            cli.command,
+            Commands::Compare {
+                fail_on_drift: true,
+                ..
+            }
+        ));
+
+        let clean = dcs_compare::CompareReport {
+            total_source_rows: 10,
+            total_target_rows: 10,
+            matched_rows: 10,
+            value_mismatches: 0,
+            missing_in_source: 0,
+            missing_in_target: 0,
+            short_circuited_tier1: true,
+            rows_transferred: 0,
+        };
+        assert!(!report_has_drift(&clean));
+
+        let drifted = dcs_compare::CompareReport {
+            value_mismatches: 1,
+            ..clean
+        };
+        assert!(report_has_drift(&drifted));
     }
 }
