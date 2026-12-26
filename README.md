@@ -146,7 +146,7 @@ dcs compare \
 | `parquet` | Yes | Yes | **Verified local** | Local Apache Parquet (`zstd` / `snappy` / `none` compression) |
 | `csv` | Yes | Yes | **Verified local** | Local CSV reader/writer |
 | `ndjson` (`json`) | Yes | Yes | **Verified local** | Local newline-delimited JSON reader/writer |
-| `postgres` | Yes | Yes | **Verified local Docker (`4/4`) / staging pending** | Streaming `query_raw`, snapshot-holding `Client` with epoch validation & `COMMIT;`, `COPY FROM STDIN`, `Upsert`, `StagingSwap` resume, `fetch_max_watermark`, `sslmode` TLS (`rustls` + `webpki-roots`), connect timeout. Verified 4/4 E2E against `postgres:16-alpine` (`docker-compose.test.yml`); remote staging TLS `verify-full` & failover still pending |
+| `postgres` | Yes | Yes | **Verified local Docker (`5/5`) / staging pending** | Streaming `query_raw`, snapshot-holding `Client` with epoch validation & `COMMIT;`, `COPY FROM STDIN`, `Upsert`, `StagingSwap` resume (incl. crash-between-commit-and-checkpoint), `fetch_max_watermark`, `sslmode` TLS (`rustls` + `webpki-roots`), connect timeout. Verified 5/5 E2E against `postgres:16-alpine` (`docker-compose.test.yml`); remote staging TLS `verify-full` & failover still pending |
 | `mysql` / `mssql` | Planned | Planned | **Not yet implemented** | Planned isolated connector crates |
 | `Snowflake` / `Databricks` / `BigQuery` | Planned | Planned | **Not yet implemented** | Planned optional ADBC connectors |
 | `S3` / `GCS` / `Azure Blob` | Planned | Planned | **Not yet implemented** | Live object storage staging verification pending |
