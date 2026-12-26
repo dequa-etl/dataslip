@@ -138,7 +138,7 @@ The SDK separates the **Control Plane** (planning, capabilities, schema checks, 
 Start minimal in Milestones 1–3 to avoid premature crate boundary churn, then add isolated driver micro-crates as optional TLS stacks or native ADBC libraries are introduced:
 
 ```text
-data-compare-sdk/
+dataslip/
 ├── Cargo.toml                     # Workspace root, pinned arrow/tokio/serde versions
 ├── crates/
 │   ├── dcs-core/                  # Traits, capabilities, canonical schema, errors,
