@@ -798,3 +798,150 @@ async fn test_sqlite_merge_composite_keys_nulls_empty_cancel_and_crash_resume() 
         &(3, 1, Some("last_wins".into()), Some(2.0))
     );
 }
+
+#[tokio::test]
+async fn test_sqlite_staging_swap_rejects_fks_triggers_and_preserves_secondary_indexes() {
+    let dir = TempDir::new().expect("tempdir");
+    let src_path = dir.path().join("src_swap_safe.db");
+    let tgt_path = dir.path().join("tgt_swap_safe.db");
+    let ckpt_path = dir.path().join("ckpt_swap_safe.db");
+
+    {
+        let c = Connection::open(&src_path).expect("open src");
+        c.execute_batch(
+            "CREATE TABLE accounts (id INTEGER PRIMARY KEY, email TEXT NOT NULL, tier TEXT NOT NULL);
+             INSERT INTO accounts VALUES (1, 'a@example.com', 'gold'), (2, 'b@example.com', 'silver');",
+        )
+        .expect("seed src");
+    }
+
+    let source = Arc::new(SqliteConnector::new("src", &src_path));
+    let ckpt = Arc::new(SqliteCheckpointStore::open(&ckpt_path).expect("open ckpt"));
+    let engine = TransferEngine::new(ckpt);
+    let tbl = TableRef {
+        catalog: None,
+        schema: None,
+        name: "accounts".into(),
+    };
+    let req = |job_id: &str| TransferRequest {
+        pipeline_name: "sqlite_swap_safety".into(),
+        job_id: Some(job_id.into()),
+        source_table: tbl.clone(),
+        target_table: tbl.clone(),
+        write_mode: WriteMode::StagingSwap,
+        create_if_missing: false,
+        allow_partial_ddl: false,
+        batch_target_rows: 10,
+        read_parallelism: 1,
+        ..Default::default()
+    };
+
+    // 1. Safe table WITH explicit non-unique + UNIQUE secondary indexes -> preserved after swap.
+    {
+        let c = Connection::open(&tgt_path).expect("open tgt");
+        c.execute_batch(
+            "CREATE TABLE accounts (id INTEGER PRIMARY KEY, email TEXT NOT NULL, tier TEXT NOT NULL);
+             CREATE UNIQUE INDEX idx_accounts_email ON accounts (email);
+             CREATE INDEX idx_accounts_tier ON accounts (tier);
+             INSERT INTO accounts VALUES (99, 'old@example.com', 'bronze');",
+        )
+        .expect("seed safe tgt");
+    }
+    let sink = Arc::new(SqliteConnector::new("tgt", &tgt_path));
+    let report = engine
+        .execute_full_load(
+            source.clone(),
+            sink.clone(),
+            &req("swap_safe_idx"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("safe swap with indexes must succeed");
+    assert_eq!(report.status, JobOutcome::Succeeded);
+
+    let indexes: Vec<String> = {
+        let c = Connection::open(&tgt_path).expect("reopen tgt");
+        let mut s = c
+            .prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='accounts' AND sql IS NOT NULL ORDER BY name")
+            .expect("prep");
+        s.query_map([], |r| r.get(0))
+            .expect("query")
+            .map(|r| r.expect("idx"))
+            .collect()
+    };
+    assert_eq!(indexes, vec!["idx_accounts_email", "idx_accounts_tier"]);
+
+    // 2. Outbound FK -> rejected before modifying target.
+    let fk_out_db = dir.path().join("fk_out.db");
+    {
+        let c = Connection::open(&fk_out_db).expect("open fk_out");
+        c.execute_batch(
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE accounts (id INTEGER PRIMARY KEY, email TEXT NOT NULL, tier TEXT NOT NULL, FOREIGN KEY(id) REFERENCES parent(id));",
+        )
+        .expect("seed fk_out");
+    }
+    let err = engine
+        .execute_full_load(
+            source.clone(),
+            Arc::new(SqliteConnector::new("fk_out", &fk_out_db)),
+            &req("swap_fk_out"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("outbound FK must block StagingSwap");
+    assert!(
+        matches!(err, DcsError::SchemaMismatch(_)) && err.to_string().contains("outbound_fks=1"),
+        "unexpected error: {err}"
+    );
+
+    // 3. Inbound FK -> rejected before modifying target.
+    let fk_in_db = dir.path().join("fk_in.db");
+    {
+        let c = Connection::open(&fk_in_db).expect("open fk_in");
+        c.execute_batch(
+            "CREATE TABLE accounts (id INTEGER PRIMARY KEY, email TEXT NOT NULL, tier TEXT NOT NULL);
+             CREATE TABLE child (id INTEGER PRIMARY KEY, account_id INTEGER REFERENCES accounts(id));",
+        )
+        .expect("seed fk_in");
+    }
+    let err = engine
+        .execute_full_load(
+            source.clone(),
+            Arc::new(SqliteConnector::new("fk_in", &fk_in_db)),
+            &req("swap_fk_in"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("inbound FK must block StagingSwap");
+    assert!(
+        matches!(err, DcsError::SchemaMismatch(_)) && err.to_string().contains("inbound_fks=1"),
+        "unexpected error: {err}"
+    );
+
+    // 4. Trigger -> rejected before modifying target.
+    let trig_db = dir.path().join("trig.db");
+    {
+        let c = Connection::open(&trig_db).expect("open trig");
+        c.execute_batch(
+            "CREATE TABLE accounts (id INTEGER PRIMARY KEY, email TEXT NOT NULL, tier TEXT NOT NULL);
+             CREATE TABLE audit (msg TEXT);
+             CREATE TRIGGER trg_accounts_ins AFTER INSERT ON accounts BEGIN INSERT INTO audit VALUES ('ins'); END;",
+        )
+        .expect("seed trig");
+    }
+    let err = engine
+        .execute_full_load(
+            source,
+            Arc::new(SqliteConnector::new("trig", &trig_db)),
+            &req("swap_trig"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("trigger must block StagingSwap");
+    assert!(
+        matches!(err, DcsError::SchemaMismatch(_)) && err.to_string().contains("triggers=1"),
+        "unexpected error: {err}"
+    );
+    let _ = sink.health_check().await;
+}

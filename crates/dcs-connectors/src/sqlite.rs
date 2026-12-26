@@ -718,6 +718,59 @@ impl SinkConnector for SqliteConnector {
                         "Merge requires at least one primary_key column".into(),
                     ));
                 }
+                if req.write_mode == WriteMode::StagingSwap && exists && !req.is_resume {
+                    // Reject unsafe swaps if target has outbound/inbound foreign keys or triggers
+                    // unless caller explicitly opts in with allow_partial_ddl.
+                    let outbound_fks: i64 = conn
+                        .prepare(&format!("PRAGMA foreign_key_list({qt})"))
+                        .map_err(|e| DcsError::Io(e.to_string()))?
+                        .query_map([], |_| Ok(1i64))
+                        .map_err(|e| DcsError::Io(e.to_string()))?
+                        .count() as i64;
+                    let inbound_fks: i64 = {
+                        let mut tbl_stmt = conn
+                            .prepare(
+                                "SELECT name FROM sqlite_master WHERE type = 'table' AND name != ?1",
+                            )
+                            .map_err(|e| DcsError::Io(e.to_string()))?;
+                        let other_tables: Vec<String> = tbl_stmt
+                            .query_map(rusqlite::params![req.table.name], |r| r.get::<_, String>(0))
+                            .map_err(|e| DcsError::Io(e.to_string()))?
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|e| DcsError::Io(e.to_string()))?;
+                        let mut count = 0i64;
+                        for other in other_tables {
+                            let qo = self.quoter.quote_ident(&other);
+                            let mut fk_stmt = conn
+                                .prepare(&format!("PRAGMA foreign_key_list({qo})"))
+                                .map_err(|e| DcsError::Io(e.to_string()))?;
+                            let refs: Vec<String> = fk_stmt
+                                .query_map([], |r| r.get::<_, String>(2))
+                                .map_err(|e| DcsError::Io(e.to_string()))?
+                                .collect::<Result<Vec<_>, _>>()
+                                .map_err(|e| DcsError::Io(e.to_string()))?;
+                            if refs.iter().any(|t| t == &req.table.name) {
+                                count += 1;
+                            }
+                        }
+                        count
+                    };
+                    let trigger_count: i64 = conn
+                        .query_row(
+                            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1",
+                            rusqlite::params![req.table.name],
+                            |r| r.get(0),
+                        )
+                        .map_err(|e| DcsError::Io(e.to_string()))?;
+                    if (outbound_fks > 0 || inbound_fks > 0 || trigger_count > 0)
+                        && !req.allow_partial_ddl
+                    {
+                        return Err(DcsError::SchemaMismatch(format!(
+                            "unsafe StagingSwap on SQLite table '{}': outbound_fks={outbound_fks}, inbound_fks={inbound_fks}, triggers={trigger_count} (pass --allow-partial-ddl to override)",
+                            req.table.name
+                        )));
+                    }
+                }
                 let stage = req
                     .staging_table_name
                     .as_deref()
@@ -907,13 +960,33 @@ impl SinkConnector for SqliteConnector {
                         .map_err(|e| DcsError::DataConstraintViolation(e.to_string()))?;
                     tx.commit().map_err(|e| DcsError::Io(e.to_string()))?;
                 } else {
+                    // Capture explicit secondary indexes (sql IS NOT NULL) so they are
+                    // recreated with their exact original names inside the swap transaction.
+                    let mut idx_stmt = conn
+                        .prepare(
+                            "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ?1 AND sql IS NOT NULL",
+                        )
+                        .map_err(|e| DcsError::Io(e.to_string()))?;
+                    let index_ddls: Vec<String> = idx_stmt
+                        .query_map(rusqlite::params![ctx.table.name], |r| r.get::<_, String>(0))
+                        .map_err(|e| DcsError::Io(e.to_string()))?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| DcsError::Io(e.to_string()))?;
+                    drop(idx_stmt);
+
+                    let mut swap_sql =
+                        format!("DROP TABLE IF EXISTS {qt}; ALTER TABLE {qs} RENAME TO {qt};");
+                    for ddl in index_ddls {
+                        swap_sql.push(' ');
+                        swap_sql.push_str(ddl.trim_end_matches(';'));
+                        swap_sql.push(';');
+                    }
+
                     let tx = conn
                         .transaction()
                         .map_err(|e| DcsError::Io(e.to_string()))?;
-                    tx.execute_batch(&format!(
-                        "DROP TABLE IF EXISTS {qt}; ALTER TABLE {qs} RENAME TO {qt};"
-                    ))
-                    .map_err(|e| DcsError::Io(e.to_string()))?;
+                    tx.execute_batch(&swap_sql)
+                        .map_err(|e| DcsError::Io(e.to_string()))?;
                     tx.commit().map_err(|e| DcsError::Io(e.to_string()))?;
                 }
             } else {

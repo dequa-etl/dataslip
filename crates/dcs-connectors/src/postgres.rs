@@ -994,6 +994,49 @@ impl SinkConnector for PostgresConnector {
                         "Merge requires at least one primary_key column".into(),
                     ));
                 }
+                if req.write_mode == WriteMode::StagingSwap && exists && !req.is_resume {
+                    let outbound_fks: i64 = client
+                        .query_one(
+                            "SELECT COUNT(*) FROM pg_constraint c \
+                             JOIN pg_class t ON t.oid = c.conrelid \
+                             JOIN pg_namespace n ON n.oid = t.relnamespace \
+                             WHERE c.contype = 'f' AND n.nspname = $1 AND t.relname = $2",
+                            &[&schema_name, &req.table.name],
+                        )
+                        .await
+                        .map_err(|e| DcsError::TransientNetwork(e.to_string()))?
+                        .get(0);
+                    let inbound_fks: i64 = client
+                        .query_one(
+                            "SELECT COUNT(*) FROM pg_constraint c \
+                             JOIN pg_class t ON t.oid = c.confrelid \
+                             JOIN pg_namespace n ON n.oid = t.relnamespace \
+                             WHERE c.contype = 'f' AND n.nspname = $1 AND t.relname = $2",
+                            &[&schema_name, &req.table.name],
+                        )
+                        .await
+                        .map_err(|e| DcsError::TransientNetwork(e.to_string()))?
+                        .get(0);
+                    let trigger_count: i64 = client
+                        .query_one(
+                            "SELECT COUNT(*) FROM pg_trigger tg \
+                             JOIN pg_class t ON t.oid = tg.tgrelid \
+                             JOIN pg_namespace n ON n.oid = t.relnamespace \
+                             WHERE NOT tg.tgisinternal AND n.nspname = $1 AND t.relname = $2",
+                            &[&schema_name, &req.table.name],
+                        )
+                        .await
+                        .map_err(|e| DcsError::TransientNetwork(e.to_string()))?
+                        .get(0);
+                    if (outbound_fks > 0 || inbound_fks > 0 || trigger_count > 0)
+                        && !req.allow_partial_ddl
+                    {
+                        return Err(DcsError::SchemaMismatch(format!(
+                            "unsafe StagingSwap on PostgreSQL table '{schema_name}.{}': outbound_fks={outbound_fks}, inbound_fks={inbound_fks}, triggers={trigger_count} (pass --allow-partial-ddl to override)",
+                            req.table.name
+                        )));
+                    }
+                }
                 let stage = req
                     .staging_table_name
                     .as_deref()
@@ -1489,10 +1532,33 @@ impl SinkConnector for PostgresConnector {
                         .await
                         .map_err(|e| DcsError::DataConstraintViolation(e.to_string()))?;
                 } else {
+                    // Capture explicit non-primary-key secondary indexes so they are
+                    // recreated with their exact original names inside the swap transaction.
+                    let schema_name = ctx.table.schema.as_deref().unwrap_or("public");
+                    let idx_rows = client
+                        .query(
+                            "SELECT pg_get_indexdef(i.indexrelid) \
+                             FROM pg_index i \
+                             JOIN pg_class t ON t.oid = i.indrelid \
+                             JOIN pg_namespace n ON n.oid = t.relnamespace \
+                             WHERE n.nspname = $1 AND t.relname = $2 AND NOT i.indisprimary",
+                            &[&schema_name, &ctx.table.name],
+                        )
+                        .await
+                        .map_err(|e| DcsError::TransientNetwork(e.to_string()))?;
+                    let mut swap_sql = format!(
+                        "BEGIN; DROP TABLE IF EXISTS {qt}; ALTER TABLE {qs} RENAME TO {bare_tgt};"
+                    );
+                    for row in idx_rows {
+                        let ddl: String = row.get(0);
+                        swap_sql.push(' ');
+                        swap_sql.push_str(ddl.trim_end_matches(';'));
+                        swap_sql.push(';');
+                    }
+                    swap_sql.push_str(" COMMIT;");
+
                     client
-                        .batch_execute(&format!(
-                            "BEGIN; DROP TABLE IF EXISTS {qt}; ALTER TABLE {qs} RENAME TO {bare_tgt}; COMMIT;"
-                        ))
+                        .batch_execute(&swap_sql)
                         .await
                         .map_err(|e| DcsError::TransientNetwork(e.to_string()))?;
                 }

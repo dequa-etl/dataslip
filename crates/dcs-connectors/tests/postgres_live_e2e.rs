@@ -1129,3 +1129,170 @@ async fn test_pg_merge_composite_keys_nulls_empty_and_crash_resume() {
         .await
         .ok();
 }
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL instances (docker compose -f docker-compose.test.yml up -d)"]
+async fn test_pg_staging_swap_rejects_fks_triggers_and_preserves_secondary_indexes() {
+    let src_url = source_url();
+    let tgt_url = target_url();
+    let src_admin = connect_admin(&src_url).await;
+    let tgt_admin = connect_admin(&tgt_url).await;
+    let tbl_name = "dcs_e2e_swap_safe_accounts";
+
+    src_admin
+        .batch_execute(&format!(
+            "DROP TABLE IF EXISTS public.{tbl_name};
+             CREATE TABLE public.{tbl_name} (id BIGINT PRIMARY KEY, email TEXT NOT NULL, tier TEXT NOT NULL);
+             INSERT INTO public.{tbl_name} VALUES (1, 'a@example.com', 'gold'), (2, 'b@example.com', 'silver');"
+        ))
+        .await
+        .expect("seed PG src");
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let ckpt = Arc::new(
+        dcs_core::SqliteCheckpointStore::open(&dir.path().join("ckpt.db")).expect("open ckpt"),
+    );
+    let engine = TransferEngine::new(ckpt);
+    let source = Arc::new(PostgresConnector::new("pg_src", SecretValue::new(src_url)));
+    let sink = Arc::new(PostgresConnector::new("pg_tgt", SecretValue::new(tgt_url)));
+    let tbl = table_ref(tbl_name);
+    let req = |job_id: &str| TransferRequest {
+        pipeline_name: "pg_swap_safety".into(),
+        job_id: Some(job_id.into()),
+        source_table: tbl.clone(),
+        target_table: tbl.clone(),
+        write_mode: WriteMode::StagingSwap,
+        create_if_missing: false,
+        allow_partial_ddl: false,
+        batch_target_rows: 10,
+        read_parallelism: 1,
+        ..Default::default()
+    };
+
+    // 1. Safe table WITH explicit UNIQUE + non-unique secondary indexes -> preserved after swap.
+    tgt_admin
+        .batch_execute(&format!(
+            "DROP TABLE IF EXISTS public.{tbl_name}_child;
+             DROP TABLE IF EXISTS public.{tbl_name}_parent;
+             DROP TABLE IF EXISTS public.{tbl_name}_audit;
+             DROP TABLE IF EXISTS public.{tbl_name};
+             CREATE TABLE public.{tbl_name} (id BIGINT PRIMARY KEY, email TEXT NOT NULL, tier TEXT NOT NULL);
+             CREATE UNIQUE INDEX idx_pg_acc_email ON public.{tbl_name} (email);
+             CREATE INDEX idx_pg_acc_tier ON public.{tbl_name} (tier);
+             INSERT INTO public.{tbl_name} VALUES (99, 'old@example.com', 'bronze');"
+        ))
+        .await
+        .expect("seed safe PG tgt");
+    let report = engine
+        .execute_full_load(
+            source.clone(),
+            sink.clone(),
+            &req("pg_swap_safe_idx"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("PG safe swap with secondary indexes must succeed");
+    assert_eq!(report.status, JobOutcome::Succeeded);
+
+    let idx_rows = tgt_admin
+        .query(
+            "SELECT i.relname FROM pg_index ix \
+             JOIN pg_class t ON t.oid = ix.indrelid \
+             JOIN pg_class i ON i.oid = ix.indexrelid \
+             JOIN pg_namespace n ON n.oid = t.relnamespace \
+             WHERE n.nspname = 'public' AND t.relname = $1 AND NOT ix.indisprimary \
+             ORDER BY i.relname",
+            &[&tbl_name],
+        )
+        .await
+        .expect("query PG indexes");
+    let idx_names: Vec<String> = idx_rows.into_iter().map(|r| r.get(0)).collect();
+    assert_eq!(idx_names, vec!["idx_pg_acc_email", "idx_pg_acc_tier"]);
+
+    // 2. Inbound FK -> rejected before modifying target.
+    tgt_admin
+        .batch_execute(&format!(
+            "CREATE TABLE public.{tbl_name}_child (id BIGINT PRIMARY KEY, account_id BIGINT REFERENCES public.{tbl_name}(id));"
+        ))
+        .await
+        .expect("add inbound FK");
+    let err_in = engine
+        .execute_full_load(
+            source.clone(),
+            sink.clone(),
+            &req("pg_swap_fk_in"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("inbound FK must block PG StagingSwap");
+    assert!(
+        err_in.to_string().contains("inbound_fks=1"),
+        "unexpected inbound FK err: {err_in}"
+    );
+    tgt_admin
+        .batch_execute(&format!("DROP TABLE public.{tbl_name}_child;"))
+        .await
+        .expect("drop child");
+
+    // 3. Outbound FK -> rejected before modifying target.
+    tgt_admin
+        .batch_execute(&format!(
+            "CREATE TABLE public.{tbl_name}_parent (id BIGINT PRIMARY KEY);
+             INSERT INTO public.{tbl_name}_parent VALUES (1), (2);
+             ALTER TABLE public.{tbl_name} ADD CONSTRAINT fk_out FOREIGN KEY (id) REFERENCES public.{tbl_name}_parent(id);"
+        ))
+        .await
+        .expect("add outbound FK");
+    let err_out = engine
+        .execute_full_load(
+            source.clone(),
+            sink.clone(),
+            &req("pg_swap_fk_out"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("outbound FK must block PG StagingSwap");
+    assert!(
+        err_out.to_string().contains("outbound_fks=1"),
+        "unexpected outbound FK err: {err_out}"
+    );
+    tgt_admin
+        .batch_execute(&format!(
+            "ALTER TABLE public.{tbl_name} DROP CONSTRAINT fk_out;
+             DROP TABLE public.{tbl_name}_parent;"
+        ))
+        .await
+        .expect("drop outbound FK");
+
+    // 4. Trigger -> rejected before modifying target.
+    tgt_admin
+        .batch_execute(&format!(
+            "CREATE TABLE public.{tbl_name}_audit (msg TEXT);
+             CREATE OR REPLACE FUNCTION public.{tbl_name}_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.{tbl_name}_audit VALUES ('ins'); RETURN NEW; END; $$;
+             CREATE TRIGGER trg_{tbl_name}_ins AFTER INSERT ON public.{tbl_name} FOR EACH ROW EXECUTE FUNCTION public.{tbl_name}_fn();"
+        ))
+        .await
+        .expect("add trigger");
+    let err_trig = engine
+        .execute_full_load(source, sink, &req("pg_swap_trig"), CancellationToken::new())
+        .await
+        .expect_err("trigger must block PG StagingSwap");
+    assert!(
+        err_trig.to_string().contains("triggers=1"),
+        "unexpected trigger err: {err_trig}"
+    );
+
+    // Cleanup
+    tgt_admin
+        .batch_execute(&format!(
+            "DROP TABLE IF EXISTS public.{tbl_name};
+             DROP TABLE IF EXISTS public.{tbl_name}_audit;
+             DROP FUNCTION IF EXISTS public.{tbl_name}_fn();"
+        ))
+        .await
+        .ok();
+    src_admin
+        .batch_execute(&format!("DROP TABLE IF EXISTS public.{tbl_name};"))
+        .await
+        .ok();
+}
