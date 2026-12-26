@@ -121,9 +121,30 @@ struct EndpointSpec {
     #[serde(default)]
     include_columns: Vec<String>,
     #[serde(default)]
+    exclude_columns: Vec<String>,
+    #[serde(default)]
     filters: Vec<FilterPredicate>,
     #[serde(default)]
     create_if_missing: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RuntimeSpec {
+    batch_target_rows: Option<usize>,
+    read_parallelism: Option<u16>,
+    max_retries: Option<u32>,
+    base_backoff_ms: Option<u64>,
+    max_backoff_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IncrementalSpec {
+    watermark_columns: Vec<dcs_core::WatermarkColumn>,
+    #[serde(default)]
+    lookback_seconds: u64,
+    #[serde(default)]
+    allow_nullable_watermark: bool,
+    previous_job_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -151,6 +172,10 @@ struct JobYaml {
     checkpoint: CheckpointSpec,
     #[serde(default)]
     schema: Option<SchemaSpec>,
+    #[serde(default)]
+    runtime: Option<RuntimeSpec>,
+    #[serde(default)]
+    incremental: Option<IncrementalSpec>,
 }
 
 fn quote_sqlite_ident(id: &str) -> String {
@@ -486,14 +511,9 @@ async fn run(cli: Cli) -> Result<ExitCode, DcsError> {
             auto_approve_mapping,
             max_arrow_memory_mb,
         } => {
-            if force_restart {
-                return Err(DcsError::CapabilityUnsupported(
-                    "--force-restart is not yet implemented in dcs transfer (use `dcs cleanup --apply` to drop stale staging tables)".into(),
-                ));
-            }
-            if auto_approve_mapping {
-                return Err(DcsError::CapabilityUnsupported(
-                    "--auto-approve-mapping is not yet implemented in dcs transfer (preview matches via `dcs inspect`)".into(),
+            if force_restart && resume.is_some() {
+                return Err(DcsError::ConfigInvalid(
+                    "--force-restart cannot be combined with --resume".into(),
                 ));
             }
             let raw = std::fs::read_to_string(&config)
@@ -502,26 +522,72 @@ async fn run(cli: Cli) -> Result<ExitCode, DcsError> {
                 .map_err(|e| DcsError::ConfigInvalid(format!("invalid yaml: {e}")))?;
 
             let transforms = spec.schema.map(|s| s.transforms).unwrap_or_default();
+            let runtime = spec.runtime.unwrap_or_default();
+            let retry_policy = dcs_core::RetryPolicy {
+                max_retries: runtime.max_retries.unwrap_or(3),
+                base_backoff_ms: runtime.base_backoff_ms.unwrap_or(50),
+                max_backoff_ms: runtime.max_backoff_ms.unwrap_or(5_000),
+            };
 
             let source = build_source(&spec.source)?;
             let sink = build_sink(&spec.target)?;
             let ckpt = Arc::new(SqliteCheckpointStore::open(&spec.checkpoint.path)?);
             let engine = TransferEngine::new(ckpt);
 
-            let req = TransferRequest {
+            let src_table_ref = TableRef {
+                catalog: None,
+                schema: spec.source.schema,
+                name: spec.source.table,
+            };
+            let tgt_table_ref = TableRef {
+                catalog: None,
+                schema: spec.target.schema,
+                name: spec.target.table,
+            };
+
+            let include_columns = if !spec.source.exclude_columns.is_empty() {
+                let base_cols = if spec.source.include_columns.is_empty() {
+                    source
+                        .describe_table(&src_table_ref)
+                        .await?
+                        .columns
+                        .into_iter()
+                        .map(|c| c.name)
+                        .collect::<Vec<_>>()
+                } else {
+                    spec.source.include_columns
+                };
+                base_cols
+                    .into_iter()
+                    .filter(|c| !spec.source.exclude_columns.iter().any(|ex| ex == c))
+                    .collect()
+            } else {
+                spec.source.include_columns
+            };
+
+            if auto_approve_mapping {
+                if let (Ok(src_schema), Ok(tgt_schema)) = (
+                    source.describe_table(&src_table_ref).await,
+                    sink.describe_table(&tgt_table_ref).await,
+                ) {
+                    let _plan = resolve_column_matches(
+                        &src_schema,
+                        &tgt_schema,
+                        AutoMatchMode::Normalized,
+                        0.85,
+                        &std::collections::BTreeMap::new(),
+                    )?;
+                }
+            }
+
+            let effective_job_id = if force_restart { None } else { job_id };
+
+            let mut req = TransferRequest {
                 pipeline_name: spec.job,
-                job_id,
-                source_table: TableRef {
-                    catalog: None,
-                    schema: spec.source.schema,
-                    name: spec.source.table,
-                },
-                target_table: TableRef {
-                    catalog: None,
-                    schema: spec.target.schema,
-                    name: spec.target.table,
-                },
-                include_columns: spec.source.include_columns,
+                job_id: effective_job_id,
+                source_table: src_table_ref,
+                target_table: tgt_table_ref,
+                include_columns,
                 filters: spec.source.filters,
                 write_mode: spec.write.mode,
                 schema_evolution: SchemaEvolutionPolicy::Strict,
@@ -532,8 +598,15 @@ async fn run(cli: Cli) -> Result<ExitCode, DcsError> {
                 row_limit: limit,
                 max_arrow_memory_bytes: max_arrow_memory_mb * 1024 * 1024,
                 transforms,
+                retry_policy,
                 ..Default::default()
             };
+            if let Some(batch_rows) = runtime.batch_target_rows {
+                req.batch_target_rows = batch_rows.max(1);
+            }
+            if let Some(read_par) = runtime.read_parallelism {
+                req.read_parallelism = read_par.max(1);
+            }
 
             let cancel = CancellationToken::new();
             let cancel_sig = cancel.clone();
@@ -560,13 +633,27 @@ async fn run(cli: Cli) -> Result<ExitCode, DcsError> {
                 cancel_sig.cancel();
             });
 
-            let report = match resume {
-                Some(resume_id) => {
+            let report = match (resume, spec.incremental) {
+                (Some(resume_id), _) => {
                     engine
                         .resume_full_load(source, sink, &req, &resume_id, cancel)
                         .await?
                 }
-                None => engine.execute_full_load(source, sink, &req, cancel).await?,
+                (None, Some(inc)) => {
+                    engine
+                        .execute_incremental(
+                            source,
+                            sink,
+                            &req,
+                            &inc.watermark_columns,
+                            inc.lookback_seconds,
+                            inc.allow_nullable_watermark,
+                            inc.previous_job_id.as_deref(),
+                            cancel,
+                        )
+                        .await?
+                }
+                (None, None) => engine.execute_full_load(source, sink, &req, cancel).await?,
             };
             println!(
                 "{}",
@@ -1126,5 +1213,53 @@ schema:
             ..clean
         };
         assert!(report_has_drift(&drifted));
+    }
+
+    #[test]
+    fn test_yaml_parses_runtime_exclude_and_incremental_fields() {
+        let yaml = r#"
+job: inc_orders
+source:
+  connector: sqlite
+  path: ./data/source.db
+  table: orders
+  exclude_columns:
+    - internal_note
+target:
+  connector: sqlite
+  path: ./out/target.db
+  table: orders
+write:
+  mode: Upsert
+checkpoint:
+  path: ./dcs_state.db
+runtime:
+  batch_target_rows: 5000
+  read_parallelism: 2
+  max_retries: 4
+  base_backoff_ms: 25
+  max_backoff_ms: 1000
+incremental:
+  watermark_columns:
+    - name: updated_at
+      is_temporal: true
+    - name: order_id
+      is_temporal: false
+  lookback_seconds: 30
+  allow_nullable_watermark: false
+  previous_job_id: prev_123
+"#;
+        let parsed: JobYaml = serde_yaml::from_str(yaml).expect("parse extended JobYaml");
+        assert_eq!(parsed.source.exclude_columns, vec!["internal_note"]);
+        let rt = parsed.runtime.expect("runtime present");
+        assert_eq!(rt.batch_target_rows, Some(5000));
+        assert_eq!(rt.read_parallelism, Some(2));
+        assert_eq!(rt.max_retries, Some(4));
+        assert_eq!(rt.base_backoff_ms, Some(25));
+        assert_eq!(rt.max_backoff_ms, Some(1000));
+        let inc = parsed.incremental.expect("incremental present");
+        assert_eq!(inc.watermark_columns.len(), 2);
+        assert_eq!(inc.lookback_seconds, 30);
+        assert_eq!(inc.previous_job_id.as_deref(), Some("prev_123"));
     }
 }

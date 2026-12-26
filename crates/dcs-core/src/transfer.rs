@@ -14,6 +14,7 @@ use crate::checkpoint::{
 };
 use crate::error::DcsError;
 use crate::memory::MemoryBudget;
+use crate::retry::{retry_with_backoff, RetryPolicy};
 use crate::schema::{job_contract_hash, SchemaEvolutionPolicy};
 use crate::traits::{
     resolve_delivery_guarantee, FilterOp, FilterPredicate, JobOutcome, PrepareTargetRequest,
@@ -156,6 +157,8 @@ pub struct TransferRequest {
     pub channel_capacity: usize,
     pub read_parallelism: u16,
     pub write_parallelism: u16,
+    #[serde(default)]
+    pub retry_policy: RetryPolicy,
 }
 
 impl Default for TransferRequest {
@@ -190,6 +193,7 @@ impl Default for TransferRequest {
             channel_capacity: 4,
             read_parallelism: 4,
             write_parallelism: 4,
+            retry_policy: RetryPolicy::default(),
         }
     }
 }
@@ -495,27 +499,33 @@ impl TransferEngine {
                 })
                 .await?;
 
-            // Reserve minimum initial handles (1 byte sentinel for stream setup;
+            // Reserve minimum initial writer handle (1 byte sentinel for stream setup;
             // each batch also acquires exact Arrow byte size inside the pump).
-            let r_init = budget.acquire_reader(1).await?;
             let w_init = budget.acquire_writer(1).await?;
 
-            let mut src_stream = match source
-                .read_partition(
-                    &ReadPartitionRequest {
-                        table: req.source_table.clone(),
-                        columns: projected_columns.clone(),
-                        filters: req.filters.clone(),
-                        partition: partition.clone(),
-                        batch_target_rows: req.batch_target_rows,
-                        batch_target_bytes: req.batch_target_bytes,
-                        row_limit: remaining_limit,
-                    },
-                    snapshot.as_ref(),
-                    r_init,
-                    cancel.clone(),
-                )
-                .await
+            let read_req = ReadPartitionRequest {
+                table: req.source_table.clone(),
+                columns: projected_columns.clone(),
+                filters: req.filters.clone(),
+                partition: partition.clone(),
+                batch_target_rows: req.batch_target_rows,
+                batch_target_bytes: req.batch_target_bytes,
+                row_limit: remaining_limit,
+            };
+            let mut src_stream = match retry_with_backoff(&req.retry_policy, &cancel, |_attempt| {
+                let source = source.clone();
+                let read_req = read_req.clone();
+                let snapshot = snapshot.as_ref();
+                let cancel = cancel.clone();
+                let budget = budget.clone();
+                async move {
+                    let mem = budget.acquire_reader(1).await?;
+                    source
+                        .read_partition(&read_req, snapshot, mem, cancel)
+                        .await
+                }
+            })
+            .await
             {
                 Ok(s) => s,
                 Err(e) => {

@@ -5,6 +5,7 @@ pub mod auto_match;
 pub mod checkpoint;
 pub mod error;
 pub mod memory;
+pub mod retry;
 pub mod schema;
 pub mod secret;
 pub mod traits;
@@ -22,6 +23,7 @@ pub use checkpoint::{
 };
 pub use error::DcsError;
 pub use memory::{MemoryBudget, MemoryReservationHandle};
+pub use retry::{retry_with_backoff, RetryPolicy};
 pub use schema::{
     job_contract_hash, CanonicalColumn, CanonicalSchema, CanonicalType, DowncastPolicy,
     NaiveTimestampMode, SchemaEvolutionPolicy, UnboundedNumericMode,
