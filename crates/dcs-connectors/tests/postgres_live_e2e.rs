@@ -985,3 +985,147 @@ async fn test_pg_crash_between_commit_and_checkpoint_upsert_and_staging_swap() {
             .ok();
     }
 }
+
+#[tokio::test]
+#[ignore = "requires live PostgreSQL instances (docker compose -f docker-compose.test.yml up -d)"]
+async fn test_pg_merge_composite_keys_nulls_empty_and_crash_resume() {
+    let src_url = source_url();
+    let tgt_url = target_url();
+    let src_admin = connect_admin(&src_url).await;
+    let tgt_admin = connect_admin(&tgt_url).await;
+    let tbl_name = "dcs_e2e_merge_ledger";
+    let job_id = "pg_merge_job_1";
+
+    tgt_admin
+        .batch_execute(&format!(
+            "DROP TABLE IF EXISTS public.{tbl_name};
+             CREATE TABLE public.{tbl_name} (
+                 tenant_id BIGINT NOT NULL,
+                 order_id BIGINT NOT NULL,
+                 note TEXT,
+                 amount DOUBLE PRECISION,
+                 PRIMARY KEY (tenant_id, order_id)
+             );
+             INSERT INTO public.{tbl_name} VALUES
+                 (1, 1, 'keep_untouched', 10.0),
+                 (1, 2, 'will_update',    20.0),
+                 (1, 3, 'will_null',      30.0);"
+        ))
+        .await
+        .expect("seed PG merge target");
+    src_admin
+        .batch_execute(&format!(
+            "DROP TABLE IF EXISTS public.{tbl_name};
+             CREATE TABLE public.{tbl_name} (
+                 tenant_id BIGINT NOT NULL,
+                 order_id BIGINT NOT NULL,
+                 note TEXT,
+                 amount DOUBLE PRECISION,
+                 PRIMARY KEY (tenant_id, order_id)
+             );
+             INSERT INTO public.{tbl_name} VALUES
+                 (1, 2, 'updated_val', 25.5),
+                 (1, 3, NULL,          NULL),
+                 (2, 1, 'new_tenant',  99.0);"
+        ))
+        .await
+        .expect("seed PG merge source");
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let ckpt_path = dir.path().join("ckpt.db");
+    let real_ckpt = Arc::new(dcs_core::SqliteCheckpointStore::open(&ckpt_path).expect("open ckpt"));
+    let crash_ckpt = Arc::new(PgCrashAfterCommitStore::new(real_ckpt.clone()));
+
+    let source = Arc::new(PostgresConnector::new("pg_src", SecretValue::new(src_url)));
+    let sink = Arc::new(PostgresConnector::new("pg_tgt", SecretValue::new(tgt_url)));
+    let tbl = table_ref(tbl_name);
+    let req = TransferRequest {
+        pipeline_name: "pg_merge_test".into(),
+        job_id: Some(job_id.into()),
+        source_table: tbl.clone(),
+        target_table: tbl.clone(),
+        write_mode: WriteMode::Merge,
+        create_if_missing: true,
+        batch_target_rows: 2,
+        read_parallelism: 1,
+        ..Default::default()
+    };
+
+    // 1. Crash after staging commit, before checkpoint persist -> resume must succeed.
+    let crash_err = TransferEngine::new(crash_ckpt)
+        .execute_full_load(source.clone(), sink.clone(), &req, CancellationToken::new())
+        .await
+        .expect_err("must simulate PG crash after staging commit");
+    assert!(crash_err.to_string().contains("simulated PG crash"));
+
+    let resume_engine = TransferEngine::new(real_ckpt.clone());
+    let report = resume_engine
+        .resume_full_load(
+            source.clone(),
+            sink.clone(),
+            &req,
+            job_id,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("PG merge resume must succeed");
+    assert_eq!(report.status, JobOutcome::Succeeded);
+
+    let rows = tgt_admin
+        .query(
+            &format!(
+                "SELECT tenant_id, order_id, note, amount FROM public.{tbl_name} ORDER BY tenant_id, order_id"
+            ),
+            &[],
+        )
+        .await
+        .expect("query PG merged target");
+    let actual: Vec<(i64, i64, Option<String>, Option<f64>)> = rows
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect();
+    assert_eq!(
+        actual,
+        vec![
+            (1, 1, Some("keep_untouched".into()), Some(10.0)),
+            (1, 2, Some("updated_val".into()), Some(25.5)),
+            (1, 3, None, None),
+            (2, 1, Some("new_tenant".into()), Some(99.0)),
+        ]
+    );
+
+    // 2. Empty source Merge leaves target untouched.
+    src_admin
+        .batch_execute(&format!("DELETE FROM public.{tbl_name};"))
+        .await
+        .expect("clear PG merge src");
+    let empty_report = resume_engine
+        .execute_full_load(
+            source,
+            sink,
+            &TransferRequest {
+                job_id: Some("pg_merge_empty".into()),
+                ..req
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .expect("PG empty merge must succeed");
+    assert_eq!(empty_report.status, JobOutcome::Succeeded);
+
+    let count: i64 = tgt_admin
+        .query_one(&format!("SELECT COUNT(*) FROM public.{tbl_name}"), &[])
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(count, 4);
+
+    src_admin
+        .batch_execute(&format!("DROP TABLE IF EXISTS public.{tbl_name};"))
+        .await
+        .ok();
+    tgt_admin
+        .batch_execute(&format!("DROP TABLE IF EXISTS public.{tbl_name};"))
+        .await
+        .ok();
+}

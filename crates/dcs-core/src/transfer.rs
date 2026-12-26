@@ -416,7 +416,7 @@ impl TransferEngine {
             });
         }
 
-        let staging_name = if req.write_mode == WriteMode::StagingSwap {
+        let staging_name = if matches!(req.write_mode, WriteMode::StagingSwap | WriteMode::Merge) {
             Some(format!("_dcs_stage_{job_id}"))
         } else {
             None

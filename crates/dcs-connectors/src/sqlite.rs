@@ -60,6 +60,7 @@ impl SqliteConnector {
                 supported_write_modes: vec![
                     WriteMode::Append,
                     WriteMode::Upsert,
+                    WriteMode::Merge,
                     WriteMode::TruncateLoad,
                     WriteMode::StagingSwap,
                 ],
@@ -711,7 +712,12 @@ impl SinkConnector for SqliteConnector {
         }
 
         match req.write_mode {
-            WriteMode::StagingSwap => {
+            WriteMode::StagingSwap | WriteMode::Merge => {
+                if req.write_mode == WriteMode::Merge && req.primary_key.is_empty() {
+                    return Err(DcsError::ConfigInvalid(
+                        "Merge requires at least one primary_key column".into(),
+                    ));
+                }
                 let stage = req
                     .staging_table_name
                     .as_deref()
@@ -735,11 +741,6 @@ impl SinkConnector for SqliteConnector {
                         "Upsert requires at least one primary_key column".into(),
                     ));
                 }
-            }
-            other => {
-                return Err(DcsError::CapabilityUnsupported(format!(
-                    "SQLite write mode {other:?} is not supported yet"
-                )))
             }
         }
 
@@ -785,9 +786,10 @@ impl SinkConnector for SqliteConnector {
                 .map(|_| "?")
                 .collect::<Vec<_>>()
                 .join(", ");
-            let sql = if (ctx.write_mode == WriteMode::Upsert
-                || ctx.write_mode == WriteMode::StagingSwap)
-                && !ctx.primary_key.is_empty()
+            let sql = if matches!(
+                ctx.write_mode,
+                WriteMode::Upsert | WriteMode::StagingSwap | WriteMode::Merge
+            ) && !ctx.primary_key.is_empty()
             {
                 let pks = ctx
                     .primary_key
@@ -854,14 +856,66 @@ impl SinkConnector for SqliteConnector {
             let qs = self.quoter.quote_ident(stage);
             let qt = self.quoter.quote_ident(&ctx.table.name);
             if outcome == JobOutcome::Succeeded {
-                let tx = conn
-                    .transaction()
+                if ctx.write_mode == WriteMode::Merge {
+                    let mut col_stmt = conn
+                        .prepare(&format!("PRAGMA table_info({qs})"))
+                        .map_err(|e| DcsError::Io(e.to_string()))?;
+                    let cols: Vec<String> = col_stmt
+                        .query_map([], |r| r.get::<_, String>(1))
+                        .map_err(|e| DcsError::Io(e.to_string()))?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| DcsError::Io(e.to_string()))?;
+                    drop(col_stmt);
+                    if cols.is_empty() {
+                        // Staging table was already merged and dropped by a prior finalize call;
+                        // treat repeated resume finalize as idempotent no-op.
+                        return Ok(());
+                    }
+                    let col_list = cols
+                        .iter()
+                        .map(|c| self.quoter.quote_ident(c))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let pks = ctx
+                        .primary_key
+                        .iter()
+                        .map(|p| self.quoter.quote_ident(p))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let updates: Vec<String> = cols
+                        .iter()
+                        .filter(|c| !ctx.primary_key.iter().any(|p| p == *c))
+                        .map(|c| {
+                            let qc = self.quoter.quote_ident(c);
+                            format!("{qc} = excluded.{qc}")
+                        })
+                        .collect();
+                    let merge_sql = if updates.is_empty() {
+                        format!(
+                            "INSERT INTO {qt} ({col_list}) SELECT {col_list} FROM {qs} WHERE true ON CONFLICT({pks}) DO NOTHING;"
+                        )
+                    } else {
+                        format!(
+                            "INSERT INTO {qt} ({col_list}) SELECT {col_list} FROM {qs} WHERE true ON CONFLICT({pks}) DO UPDATE SET {};",
+                            updates.join(", ")
+                        )
+                    };
+                    let tx = conn
+                        .transaction()
+                        .map_err(|e| DcsError::Io(e.to_string()))?;
+                    tx.execute_batch(&format!("{merge_sql} DROP TABLE IF EXISTS {qs};"))
+                        .map_err(|e| DcsError::DataConstraintViolation(e.to_string()))?;
+                    tx.commit().map_err(|e| DcsError::Io(e.to_string()))?;
+                } else {
+                    let tx = conn
+                        .transaction()
+                        .map_err(|e| DcsError::Io(e.to_string()))?;
+                    tx.execute_batch(&format!(
+                        "DROP TABLE IF EXISTS {qt}; ALTER TABLE {qs} RENAME TO {qt};"
+                    ))
                     .map_err(|e| DcsError::Io(e.to_string()))?;
-                tx.execute_batch(&format!(
-                    "DROP TABLE IF EXISTS {qt}; ALTER TABLE {qs} RENAME TO {qt};"
-                ))
-                .map_err(|e| DcsError::Io(e.to_string()))?;
-                tx.commit().map_err(|e| DcsError::Io(e.to_string()))?;
+                    tx.commit().map_err(|e| DcsError::Io(e.to_string()))?;
+                }
             } else {
                 conn.execute_batch(&format!("DROP TABLE IF EXISTS {qs};"))
                     .map_err(|e| DcsError::Io(e.to_string()))?;

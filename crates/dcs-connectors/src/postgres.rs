@@ -119,6 +119,7 @@ impl PostgresConnector {
                 supported_write_modes: vec![
                     WriteMode::Append,
                     WriteMode::Upsert,
+                    WriteMode::Merge,
                     WriteMode::TruncateLoad,
                     WriteMode::StagingSwap,
                 ],
@@ -987,7 +988,12 @@ impl SinkConnector for PostgresConnector {
         }
 
         match req.write_mode {
-            WriteMode::StagingSwap => {
+            WriteMode::StagingSwap | WriteMode::Merge => {
+                if req.write_mode == WriteMode::Merge && req.primary_key.is_empty() {
+                    return Err(DcsError::ConfigInvalid(
+                        "Merge requires at least one primary_key column".into(),
+                    ));
+                }
                 let stage = req
                     .staging_table_name
                     .as_deref()
@@ -1018,11 +1024,6 @@ impl SinkConnector for PostgresConnector {
                         "Upsert requires at least one primary_key column".into(),
                     ));
                 }
-            }
-            other => {
-                return Err(DcsError::CapabilityUnsupported(format!(
-                    "PostgreSQL write mode {other:?} is not yet implemented"
-                )))
             }
         }
 
@@ -1072,8 +1073,10 @@ impl SinkConnector for PostgresConnector {
                 .collect::<Vec<_>>()
                 .join(", ");
 
-            if (ctx.write_mode == WriteMode::Upsert || ctx.write_mode == WriteMode::StagingSwap)
-                && !ctx.primary_key.is_empty()
+            if matches!(
+                ctx.write_mode,
+                WriteMode::Upsert | WriteMode::StagingSwap | WriteMode::Merge
+            ) && !ctx.primary_key.is_empty()
             {
                 let placeholders = (1..=batch.num_columns())
                     .map(|i| format!("${i}"))
@@ -1426,12 +1429,73 @@ impl SinkConnector for PostgresConnector {
             let qt = self.qualified_table(&ctx.table);
             let bare_tgt = self.quoter.quote_ident(&ctx.table.name);
             if outcome == JobOutcome::Succeeded {
-                client
-                    .batch_execute(&format!(
-                        "BEGIN; DROP TABLE IF EXISTS {qt}; ALTER TABLE {qs} RENAME TO {bare_tgt}; COMMIT;"
-                    ))
-                    .await
-                    .map_err(|e| DcsError::TransientNetwork(e.to_string()))?;
+                if ctx.write_mode == WriteMode::Merge {
+                    let schema_name = ctx.table.schema.as_deref().unwrap_or("public");
+                    let col_rows = client
+                        .query(
+                            "SELECT column_name FROM information_schema.columns \
+                             WHERE table_schema = $1 AND table_name = $2 \
+                             ORDER BY ordinal_position",
+                            &[&schema_name, stage],
+                        )
+                        .await
+                        .map_err(|e| DcsError::TransientNetwork(e.to_string()))?;
+                    let cols: Vec<String> = col_rows.into_iter().map(|r| r.get(0)).collect();
+                    if cols.is_empty() {
+                        // Staging table was already merged and dropped by a prior finalize call;
+                        // treat repeated resume finalize as idempotent no-op.
+                        return Ok(());
+                    }
+                    let col_list = cols
+                        .iter()
+                        .map(|c| self.quoter.quote_ident(c))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let src_vals = cols
+                        .iter()
+                        .map(|c| format!("src.{}", self.quoter.quote_ident(c)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let pk_match = ctx
+                        .primary_key
+                        .iter()
+                        .map(|p| {
+                            let qp = self.quoter.quote_ident(p);
+                            format!("tgt.{qp} = src.{qp}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" AND ");
+                    let updates: Vec<String> = cols
+                        .iter()
+                        .filter(|c| !ctx.primary_key.iter().any(|p| p == *c))
+                        .map(|c| {
+                            let qc = self.quoter.quote_ident(c);
+                            format!("{qc} = src.{qc}")
+                        })
+                        .collect();
+                    let matched_clause = if updates.is_empty() {
+                        String::new()
+                    } else {
+                        format!("WHEN MATCHED THEN UPDATE SET {} ", updates.join(", "))
+                    };
+                    let merge_sql = format!(
+                        "BEGIN; MERGE INTO {qt} AS tgt USING {qs} AS src ON {pk_match} \
+                         {matched_clause}\
+                         WHEN NOT MATCHED THEN INSERT ({col_list}) VALUES ({src_vals}); \
+                         DROP TABLE IF EXISTS {qs}; COMMIT;"
+                    );
+                    client
+                        .batch_execute(&merge_sql)
+                        .await
+                        .map_err(|e| DcsError::DataConstraintViolation(e.to_string()))?;
+                } else {
+                    client
+                        .batch_execute(&format!(
+                            "BEGIN; DROP TABLE IF EXISTS {qt}; ALTER TABLE {qs} RENAME TO {bare_tgt}; COMMIT;"
+                        ))
+                        .await
+                        .map_err(|e| DcsError::TransientNetwork(e.to_string()))?;
+                }
             } else {
                 client
                     .batch_execute(&format!("DROP TABLE IF EXISTS {qs};"))

@@ -525,3 +525,276 @@ async fn test_schema_drift_matrix_strict_ignore_extra_and_resume() {
         "expected SchemaMismatch, got {retype_err:?}"
     );
 }
+
+#[tokio::test]
+async fn test_sqlite_merge_composite_keys_nulls_empty_cancel_and_crash_resume() {
+    let dir = TempDir::new().expect("tempdir");
+    let src_path = dir.path().join("src_merge.db");
+    let tgt_path = dir.path().join("tgt_merge.db");
+    let ckpt_path = dir.path().join("ckpt_merge.db");
+
+    {
+        let c = Connection::open(&tgt_path).expect("open tgt");
+        c.execute_batch(
+            "CREATE TABLE ledger (
+                tenant_id INTEGER NOT NULL,
+                order_id INTEGER NOT NULL,
+                note TEXT,
+                amount REAL,
+                PRIMARY KEY (tenant_id, order_id)
+            );
+            INSERT INTO ledger VALUES
+                (1, 1, 'keep_untouched', 10.0),
+                (1, 2, 'will_update',    20.0),
+                (1, 3, 'will_null',      30.0);",
+        )
+        .expect("seed tgt");
+    }
+    {
+        let c = Connection::open(&src_path).expect("open src");
+        c.execute_batch(
+            "CREATE TABLE ledger (
+                tenant_id INTEGER NOT NULL,
+                order_id INTEGER NOT NULL,
+                note TEXT,
+                amount REAL,
+                PRIMARY KEY (tenant_id, order_id)
+            );
+            INSERT INTO ledger VALUES
+                (1, 2, 'updated_val', 25.5),
+                (1, 3, NULL,          NULL),
+                (2, 1, 'new_tenant',  99.0);",
+        )
+        .expect("seed src");
+    }
+
+    let source = Arc::new(SqliteConnector::new("src", &src_path));
+    let sink = Arc::new(SqliteConnector::new("tgt", &tgt_path));
+    let real_ckpt = Arc::new(SqliteCheckpointStore::open(&ckpt_path).expect("open ckpt"));
+    let tbl = TableRef {
+        catalog: None,
+        schema: None,
+        name: "ledger".into(),
+    };
+    let req = TransferRequest {
+        pipeline_name: "sqlite_merge_test".into(),
+        job_id: Some("merge_job_1".into()),
+        source_table: tbl.clone(),
+        target_table: tbl.clone(),
+        write_mode: WriteMode::Merge,
+        create_if_missing: true,
+        batch_target_rows: 2,
+        read_parallelism: 1,
+        ..Default::default()
+    };
+
+    // 1. Pre-cancelled run must leave target completely untouched.
+    let pre_cancel = CancellationToken::new();
+    pre_cancel.cancel();
+    let cancel_err = TransferEngine::new(real_ckpt.clone())
+        .execute_full_load(
+            source.clone(),
+            sink.clone(),
+            &TransferRequest {
+                job_id: Some("merge_cancelled".into()),
+                ..req.clone()
+            },
+            pre_cancel,
+        )
+        .await;
+    assert!(cancel_err.is_err(), "cancelled merge must error");
+
+    let read_ledger = |p: &std::path::Path| -> Vec<(i64, i64, Option<String>, Option<f64>)> {
+        let c = Connection::open(p).expect("open");
+        let mut s = c
+            .prepare(
+                "SELECT tenant_id, order_id, note, amount FROM ledger ORDER BY tenant_id, order_id",
+            )
+            .expect("prep");
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect()
+    };
+    assert_eq!(
+        read_ledger(&tgt_path).len(),
+        3,
+        "cancelled merge must not modify target"
+    );
+
+    // 2. Crash after staging commit, before checkpoint persist -> resume cleanly.
+    let crashing = Arc::new(CrashAfterCommitCheckpointStore::new(real_ckpt.clone()));
+    let crash_err = TransferEngine::new(crashing)
+        .execute_full_load(source.clone(), sink.clone(), &req, CancellationToken::new())
+        .await
+        .expect_err("must simulate crash after staging commit");
+    assert!(crash_err.to_string().contains("simulated crash"));
+
+    let resume_engine = TransferEngine::new(real_ckpt.clone());
+    let report = resume_engine
+        .resume_full_load(
+            source.clone(),
+            sink.clone(),
+            &req,
+            "merge_job_1",
+            CancellationToken::new(),
+        )
+        .await
+        .expect("resume merge must succeed");
+    assert_eq!(report.status, JobOutcome::Succeeded);
+
+    // Repeated resume is a safe no-op.
+    let repeat = resume_engine
+        .resume_full_load(
+            source.clone(),
+            sink.clone(),
+            &req,
+            "merge_job_1",
+            CancellationToken::new(),
+        )
+        .await
+        .expect("repeated resume merge must succeed");
+    assert_eq!(repeat.status, JobOutcome::Succeeded);
+
+    assert_eq!(
+        read_ledger(&tgt_path),
+        vec![
+            (1, 1, Some("keep_untouched".into()), Some(10.0)),
+            (1, 2, Some("updated_val".into()), Some(25.5)),
+            (1, 3, None, None),
+            (2, 1, Some("new_tenant".into()), Some(99.0)),
+        ]
+    );
+
+    // 3. Empty source Merge leaves existing target untouched.
+    {
+        let c = Connection::open(&src_path).expect("open src");
+        c.execute_batch("DELETE FROM ledger;").expect("clear src");
+    }
+    let empty_report = resume_engine
+        .execute_full_load(
+            source.clone(),
+            sink.clone(),
+            &TransferRequest {
+                job_id: Some("merge_empty".into()),
+                ..req.clone()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .expect("empty merge must succeed");
+    assert_eq!(empty_report.status, JobOutcome::Succeeded);
+    assert_eq!(read_ledger(&tgt_path).len(), 4);
+
+    // 4. Schema mismatch under Strict fails pre-flight.
+    {
+        let c = Connection::open(&src_path).expect("open src");
+        c.execute_batch("ALTER TABLE ledger ADD COLUMN extra_col TEXT;")
+            .expect("alter src");
+    }
+    let drift_err = resume_engine
+        .execute_full_load(
+            source,
+            sink,
+            &TransferRequest {
+                job_id: Some("merge_drift".into()),
+                ..req
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("Strict merge must reject extra column");
+    assert!(matches!(drift_err, DcsError::SchemaMismatch(_)));
+
+    // 5. Duplicate source keys inside a single batch are deduplicated cleanly in staging.
+    let dup_ctx = dcs_core::TargetContext {
+        table: tbl.clone(),
+        staging_table_name: Some("_dcs_stage_dup_merge".into()),
+        write_mode: WriteMode::Merge,
+        primary_key: vec!["tenant_id".into(), "order_id".into()],
+    };
+    let dup_sink = SqliteConnector::new("dup_tgt", &tgt_path);
+    let schema = dcs_core::CanonicalSchema {
+        columns: vec![
+            dcs_core::CanonicalColumn {
+                name: "tenant_id".into(),
+                data_type: dcs_core::CanonicalType::Int64,
+                nullable: false,
+                is_primary_key: true,
+            },
+            dcs_core::CanonicalColumn {
+                name: "order_id".into(),
+                data_type: dcs_core::CanonicalType::Int64,
+                nullable: false,
+                is_primary_key: true,
+            },
+            dcs_core::CanonicalColumn {
+                name: "note".into(),
+                data_type: dcs_core::CanonicalType::Utf8,
+                nullable: true,
+                is_primary_key: false,
+            },
+            dcs_core::CanonicalColumn {
+                name: "amount".into(),
+                data_type: dcs_core::CanonicalType::Float64,
+                nullable: true,
+                is_primary_key: false,
+            },
+        ],
+    };
+    use dcs_core::SinkConnector;
+    dup_sink
+        .prepare_target(&dcs_core::PrepareTargetRequest {
+            table: tbl,
+            schema: schema.clone(),
+            primary_key: vec!["tenant_id".into(), "order_id".into()],
+            write_mode: WriteMode::Merge,
+            create_if_missing: true,
+            allow_partial_ddl: false,
+            is_resume: false,
+            staging_table_name: Some("_dcs_stage_dup_merge".into()),
+        })
+        .await
+        .expect("prepare dup merge");
+    let arrow_schema = dcs_connectors::canonical_schema_to_arrow(&schema);
+    let batch = arrow_array::RecordBatch::try_new(
+        arrow_schema,
+        vec![
+            Arc::new(arrow_array::Int64Array::from(vec![3, 3])),
+            Arc::new(arrow_array::Int64Array::from(vec![1, 1])),
+            Arc::new(arrow_array::StringArray::from(vec![
+                Some("first"),
+                Some("last_wins"),
+            ])),
+            Arc::new(arrow_array::Float64Array::from(vec![Some(1.0), Some(2.0)])),
+        ],
+    )
+    .expect("batch");
+    let budget = dcs_core::MemoryBudget::new(1024 * 1024, 0.25).expect("budget");
+    let mem = budget.acquire_writer(1024).await.expect("mem");
+    let st = Box::pin(futures::stream::iter(vec![Ok(batch)]));
+    dup_sink
+        .write_partition(
+            &dup_ctx,
+            &dcs_core::PartitionSpec {
+                id: "p0".into(),
+                bounds: dcs_core::PartitionBounds::FullScan,
+                estimated_rows: None,
+            },
+            st,
+            mem,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write dup batch into staging");
+    dup_sink
+        .finalize_target(&dup_ctx, JobOutcome::Succeeded)
+        .await
+        .expect("finalize dup merge");
+    let final_rows = read_ledger(&tgt_path);
+    assert_eq!(final_rows.len(), 5);
+    assert_eq!(
+        final_rows.last().unwrap(),
+        &(3, 1, Some("last_wins".into()), Some(2.0))
+    );
+}
