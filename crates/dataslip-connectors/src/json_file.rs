@@ -138,6 +138,7 @@ impl SourceConnector for NdjsonConnector {
         let path = self.path.clone();
         let batch_rows = req.batch_target_rows.max(1);
         let row_limit = req.row_limit;
+        let offset = req.offset;
         let requested_cols = req.columns.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
 
@@ -157,6 +158,7 @@ impl SourceConnector for NdjsonConnector {
                     .collect();
                 let mut count = 0usize;
                 let mut emitted = 0u64;
+                let mut offset_remaining = offset;
                 let mut line = String::new();
 
                 loop {
@@ -172,6 +174,11 @@ impl SourceConnector for NdjsonConnector {
                     }
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
+                        continue;
+                    }
+                    // Skip offset rows
+                    if offset_remaining > 0 {
+                        offset_remaining -= 1;
                         continue;
                     }
                     let obj: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {

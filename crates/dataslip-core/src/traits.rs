@@ -127,6 +127,9 @@ pub struct ReadPartitionRequest {
     pub batch_target_rows: usize,
     pub batch_target_bytes: usize,
     pub row_limit: Option<u64>,
+    /// Number of rows to skip before returning results (for chunked reads).
+    /// Defaults to 0. Combined with `row_limit`, enables offset-based pagination.
+    pub offset: u64,
 }
 
 #[derive(Debug, Clone)]

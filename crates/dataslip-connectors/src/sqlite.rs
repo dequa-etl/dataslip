@@ -592,7 +592,12 @@ impl SourceConnector for SqliteConnector {
             .row_limit
             .map(|l| format!(" LIMIT {l}"))
             .unwrap_or_default();
-        let sql = format!("SELECT {col_list} FROM {qt}{where_sql}{limit_sql}");
+        let offset_sql = if req.offset > 0 {
+            format!(" OFFSET {}", req.offset)
+        } else {
+            String::new()
+        };
+        let sql = format!("SELECT {col_list} FROM {qt}{where_sql}{limit_sql}{offset_sql}");
 
         let path = self.path.clone();
         let batch_rows = req.batch_target_rows.max(1);

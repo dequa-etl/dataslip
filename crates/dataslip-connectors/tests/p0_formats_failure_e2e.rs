@@ -97,6 +97,7 @@ async fn read_all_batches(
                 batch_target_rows: 1024,
                 batch_target_bytes: 16 * 1024 * 1024,
                 row_limit: None,
+                offset: 0,
             },
             None,
             mem_handle().await,

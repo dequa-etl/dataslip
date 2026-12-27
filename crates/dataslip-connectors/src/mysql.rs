@@ -214,6 +214,7 @@ impl SourceConnector for MySqlConnector {
         let columns = req.columns.clone();
         let batch_rows = req.batch_target_rows.max(1);
         let row_limit = req.row_limit;
+        let offset = req.offset;
         let filters = req.filters.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
 
@@ -266,6 +267,9 @@ impl SourceConnector for MySqlConnector {
                     sql.push_str(&format!(" WHERE {conditions}"));
                 }
                 sql.push_str(&format!(" LIMIT {}", batch_rows));
+                if offset > 0 {
+                    sql.push_str(&format!(" OFFSET {}", offset));
+                }
 
                 let mut stream = conn
                     .exec_iter(sql, ())

@@ -150,6 +150,8 @@ pub struct TransferRequest {
     pub allow_partial_ddl: bool,
     pub dry_run: bool,
     pub row_limit: Option<u64>,
+    /// Number of rows to skip from the source before reading (chunked reads).
+    pub offset: u64,
     pub max_arrow_memory_bytes: usize,
     pub writer_headroom_ratio: f64,
     pub batch_target_rows: usize,
@@ -186,6 +188,7 @@ impl Default for TransferRequest {
             allow_partial_ddl: false,
             dry_run: false,
             row_limit: None,
+            offset: 0,
             max_arrow_memory_bytes: 512 * 1024 * 1024,
             writer_headroom_ratio: 0.25,
             batch_target_rows: 65_536,
@@ -521,6 +524,7 @@ impl TransferEngine {
                 batch_target_rows: req.batch_target_rows,
                 batch_target_bytes: req.batch_target_bytes,
                 row_limit: remaining_limit,
+                offset: req.offset,
             };
             let mut src_stream = match retry_with_backoff(&req.retry_policy, &cancel, |_attempt| {
                 let source = source.clone();
@@ -942,6 +946,7 @@ impl TransferEngine {
                         batch_target_rows: req.batch_target_rows,
                         batch_target_bytes: req.batch_target_bytes,
                         row_limit: remaining_limit,
+                        offset: req.offset,
                     },
                     None,
                     r_init,

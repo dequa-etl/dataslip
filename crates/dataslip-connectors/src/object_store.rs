@@ -322,6 +322,7 @@ impl SourceConnector for ObjectStoreConnector {
         let store = Arc::clone(&self.store);
         let batch_rows = req.batch_target_rows.max(1);
         let row_limit = req.row_limit;
+        let offset = req.offset;
         let projected_cols = req.columns.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
 
@@ -349,16 +350,28 @@ impl SourceConnector for ObjectStoreConnector {
             };
 
             let send_result = match format {
-                ObjectFormat::Parquet => {
-                    read_parquet_batches(bytes, batch_rows, &projected_cols, row_limit, cancel, &tx)
-                }
-                ObjectFormat::Csv => {
-                    read_csv_batches(&bytes, batch_limit_rows(batch_rows), row_limit, cancel, &tx)
-                }
+                ObjectFormat::Parquet => read_parquet_batches(
+                    bytes,
+                    batch_rows,
+                    &projected_cols,
+                    row_limit,
+                    offset,
+                    cancel,
+                    &tx,
+                ),
+                ObjectFormat::Csv => read_csv_batches(
+                    &bytes,
+                    batch_limit_rows(batch_rows),
+                    row_limit,
+                    offset,
+                    cancel,
+                    &tx,
+                ),
                 ObjectFormat::Ndjson => read_ndjson_batches(
                     &bytes,
                     batch_limit_rows(batch_rows),
                     row_limit,
+                    offset,
                     cancel,
                     &tx,
                 ),
@@ -399,6 +412,7 @@ fn read_parquet_batches(
     batch_rows: usize,
     _projected_cols: &[String],
     row_limit: Option<u64>,
+    offset: u64,
     cancel: CancellationToken,
     tx: &tokio::sync::mpsc::Sender<Result<RecordBatch, DataslipError>>,
 ) -> Result<(), DataslipError> {
@@ -412,21 +426,32 @@ fn read_parquet_batches(
         .with_batch_size(batch_rows)
         .build()
         .map_err(|e| DataslipError::Io(e.to_string()))?;
-    stream_parquet_reader(reader, row_limit, cancel, tx)
+    stream_parquet_reader(reader, row_limit, offset, cancel, tx)
 }
 
 fn stream_parquet_reader(
     reader: parquet::arrow::arrow_reader::ParquetRecordBatchReader,
     row_limit: Option<u64>,
+    offset: u64,
     cancel: CancellationToken,
     tx: &tokio::sync::mpsc::Sender<Result<RecordBatch, DataslipError>>,
 ) -> Result<(), DataslipError> {
     let mut emitted = 0u64;
+    let mut offset_remaining = offset;
     for batch_res in reader {
         if cancel.is_cancelled() {
             return Err(DataslipError::Io("object store read cancelled".into()));
         }
         let mut batch = batch_res.map_err(|e| DataslipError::Io(e.to_string()))?;
+        // Skip offset rows before emitting
+        if offset_remaining > 0 {
+            let skip = offset_remaining.min(batch.num_rows() as u64) as usize;
+            batch = batch.slice(skip, batch.num_rows() - skip);
+            offset_remaining -= skip as u64;
+            if batch.num_rows() == 0 {
+                continue;
+            }
+        }
         if let Some(lim) = row_limit {
             let remaining = lim.saturating_sub(emitted) as usize;
             if remaining == 0 {
@@ -453,6 +478,7 @@ fn read_csv_batches(
     bytes: &[u8],
     _batch_rows: usize,
     row_limit: Option<u64>,
+    offset: u64,
     cancel: CancellationToken,
     tx: &tokio::sync::mpsc::Sender<Result<RecordBatch, DataslipError>>,
 ) -> Result<(), DataslipError> {
@@ -462,11 +488,17 @@ fn read_csv_batches(
         .map_err(|e| DataslipError::EncodingViolation(e.to_string()))?;
     let headers: Vec<String> = headers.iter().map(|h| h.to_string()).collect();
     let mut emitted = 0u64;
+    let mut offset_remaining = offset;
     for result in rdr.records() {
         if cancel.is_cancelled() {
             return Err(DataslipError::Io("object store read cancelled".into()));
         }
         let record = result.map_err(|e| DataslipError::EncodingViolation(e.to_string()))?;
+        // Skip offset rows
+        if offset_remaining > 0 {
+            offset_remaining -= 1;
+            continue;
+        }
         let schema_fields: Vec<arrow_schema::Field> = headers
             .iter()
             .map(|h| arrow_schema::Field::new(h, arrow_schema::DataType::Utf8, true))
@@ -502,10 +534,12 @@ fn read_ndjson_batches(
     bytes: &[u8],
     _batch_rows: usize,
     row_limit: Option<u64>,
+    offset: u64,
     cancel: CancellationToken,
     tx: &tokio::sync::mpsc::Sender<Result<RecordBatch, DataslipError>>,
 ) -> Result<(), DataslipError> {
     let mut emitted = 0u64;
+    let mut offset_remaining = offset;
     for line_result in bytes.lines() {
         if cancel.is_cancelled() {
             return Err(DataslipError::Io("object store read cancelled".into()));
@@ -513,6 +547,11 @@ fn read_ndjson_batches(
         let line = line_result.map_err(|e| DataslipError::EncodingViolation(e.to_string()))?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            continue;
+        }
+        // Skip offset rows
+        if offset_remaining > 0 {
+            offset_remaining -= 1;
             continue;
         }
         let obj: serde_json::Value = serde_json::from_str(trimmed)

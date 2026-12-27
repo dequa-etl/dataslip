@@ -142,6 +142,7 @@ impl SourceConnector for ParquetConnector {
         let path = self.path.clone();
         let batch_rows = req.batch_target_rows.max(1);
         let row_limit = req.row_limit;
+        let offset = req.offset;
         let projected_cols = req.columns.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
 
@@ -171,11 +172,21 @@ impl SourceConnector for ParquetConnector {
                     .map_err(|e| DataslipError::Io(e.to_string()))?;
 
                 let mut emitted = 0u64;
+                let mut offset_remaining = offset;
                 for batch_res in reader {
                     if cancel.is_cancelled() {
                         return Err(DataslipError::Io("parquet read cancelled".into()));
                     }
                     let mut batch = batch_res.map_err(|e| DataslipError::Io(e.to_string()))?;
+                    // Skip offset rows before emitting
+                    if offset_remaining > 0 {
+                        let skip = offset_remaining.min(batch.num_rows() as u64) as usize;
+                        batch = batch.slice(skip, batch.num_rows() - skip);
+                        offset_remaining -= skip as u64;
+                        if batch.num_rows() == 0 {
+                            continue;
+                        }
+                    }
                     if let Some(lim) = row_limit {
                         let remaining = lim.saturating_sub(emitted) as usize;
                         if remaining == 0 {

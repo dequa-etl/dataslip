@@ -424,6 +424,7 @@ impl SourceConnector for CsvConnector {
         let delim = self.delimiter;
         let batch_rows = req.batch_target_rows.max(1);
         let row_limit = req.row_limit;
+        let offset = req.offset;
         let requested_cols = req.columns.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
 
@@ -478,6 +479,7 @@ impl SourceConnector for CsvConnector {
                     .map(|_| StringBuilder::with_capacity(batch_rows, batch_rows * 16))
                     .collect();
                 let mut count = 0usize;
+                let mut offset_remaining = offset;
 
                 for (emitted_idx, record_res) in rdr.records().enumerate() {
                     let emitted = (emitted_idx + 1) as u64;
@@ -486,6 +488,11 @@ impl SourceConnector for CsvConnector {
                     }
                     let record =
                         record_res.map_err(|e| DataslipError::EncodingViolation(e.to_string()))?;
+                    // Skip offset rows
+                    if offset_remaining > 0 {
+                        offset_remaining -= 1;
+                        continue;
+                    }
                     for (bi, &ci) in indices.iter().enumerate() {
                         // D8: CSV `""` (empty field) round-trips as SQL `NULL`. An empty field is
                         // read back as `NULL`, and a `NULL` cell is written as an empty field

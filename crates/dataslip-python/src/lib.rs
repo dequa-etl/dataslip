@@ -1192,6 +1192,7 @@ fn mysql(
     pipeline_name=None,
     dry_run=false,
     limit=None,
+    offset=0,
     rename=None,
     cast=None
 ))]
@@ -1209,6 +1210,7 @@ fn transfer(
     pipeline_name: Option<String>,
     dry_run: bool,
     limit: Option<u64>,
+    offset: u64,
     rename: Option<BTreeMap<String, String>>,
     cast: Option<BTreeMap<String, String>>,
 ) -> PyResult<Py<PyDict>> {
@@ -1272,6 +1274,7 @@ fn transfer(
                 create_if_missing,
                 dry_run,
                 row_limit: limit,
+                offset,
                 batch_target_rows: batch_rows.max(1),
                 read_parallelism: read_parallelism.max(1),
                 max_arrow_memory_bytes: max_arrow_memory_mb.max(1) * 1024 * 1024,
