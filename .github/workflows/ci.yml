@@ -61,6 +61,7 @@ jobs:
           set -euo pipefail
           python -m pip install --force-reinstall crates/dataslip-python/dist/*.whl
           python crates/dataslip-python/tests/test_dataslip.py
+          python crates/dataslip-python/tests/test_scenarios.py
 
       - name: Upload dataslip-python wheel artifact
         uses: actions/upload-artifact@v4
