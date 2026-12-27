@@ -2,9 +2,11 @@
 //! - `sqlite`: production-supported native SQLite connector (`rusqlite`)
 //! - `parquet_file`: production-supported local Apache Parquet connector
 //! - `postgres`: native PostgreSQL connector (`tokio-postgres`)
+//! - `object_store`: S3/GCS/Azure/OSS object storage connector (`object_store`)
 
 pub mod csv_file;
 pub mod json_file;
+pub mod object_store;
 pub mod parquet_file;
 pub mod postgres;
 pub mod rename_cast;
@@ -17,6 +19,7 @@ use dataslip_core::{CanonicalColumn, CanonicalSchema, CanonicalType, DataslipErr
 
 pub use csv_file::CsvConnector;
 pub use json_file::NdjsonConnector;
+pub use object_store::{ObjectCompression, ObjectFormat, ObjectStoreConnector};
 pub use parquet_file::{ParquetCompression, ParquetConnector};
 pub use postgres::PostgresConnector;
 pub use rename_cast::{parse_cast_type, RenameCastSource};

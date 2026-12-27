@@ -6,8 +6,9 @@ use dataslip_compare::{
     Fingerprint, KeyHash,
 };
 use dataslip_connectors::{
-    parse_cast_type, CsvConnector, NdjsonConnector, ParquetCompression, ParquetConnector,
-    PostgresConnector, RenameCastSource, SqliteConnector,
+    parse_cast_type, CsvConnector, NdjsonConnector, ObjectCompression, ObjectFormat,
+    ObjectStoreConnector, ParquetCompression, ParquetConnector, PostgresConnector,
+    RenameCastSource, SqliteConnector,
 };
 use dataslip_core::{
     resolve_column_matches, AutoMatchMode, CheckpointStore, Connector, DataslipError,
@@ -682,6 +683,35 @@ fn parse_endpoint_str(spec: &str, role: &str) -> PyResult<ParsedEndpoint> {
         });
     }
 
+    // Object storage URIs: s3://, gs://, gcs://, az://, azure://, wasbs://
+    if let Some(scheme) = base
+        .strip_prefix("s3://")
+        .or_else(|| base.strip_prefix("gs://"))
+        .or_else(|| base.strip_prefix("gcs://"))
+        .or_else(|| base.strip_prefix("az://"))
+        .or_else(|| base.strip_prefix("azure://"))
+        .or_else(|| base.strip_prefix("wasbs://"))
+    {
+        // Validate it has a bucket and key
+        let (_bucket, _key) = scheme.split_once('/').ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "{role} object URI '{base}' missing bucket/key (expected s3://bucket/key)"
+            ))
+        })?;
+        return Ok(ParsedEndpoint {
+            connector: "object_store".to_string(),
+            path: Some(base.to_string()),
+            uri_env: None,
+            schema: None,
+            table: frag
+                .filter(|f| !f.is_empty())
+                .map(|f| f.to_string())
+                .unwrap_or_else(|| scheme.to_string()),
+            compression,
+            include_columns: Vec::new(),
+        });
+    }
+
     // Plain file path: infer connector from extension.
     let ext = std::path::Path::new(base)
         .extension()
@@ -797,7 +827,7 @@ fn parse_endpoint_obj(obj: &Bound<'_, PyAny>, role: &str) -> PyResult<ParsedEndp
         }
         other => {
             return Err(PyValueError::new_err(format!(
-            "unsupported {role} connector '{other}' (expected sqlite|parquet|csv|ndjson|postgres)"
+            "unsupported {role} connector '{other}' (expected sqlite|parquet|csv|ndjson|object_store|postgres)"
         )))
         }
     }
@@ -843,6 +873,29 @@ fn build_source_connector(ep: &ParsedEndpoint) -> Result<Arc<dyn SourceConnector
             let uri = EnvSecretProvider.get_secret(env_name)?;
             Ok(Arc::new(PostgresConnector::new("source", uri)))
         }
+        "object_store" => {
+            let uri = ep.path.as_deref().unwrap_or_default();
+            let parsed = dataslip_connectors::object_store::parse_object_uri(uri).map_err(|e| {
+                DataslipError::ConfigInvalid(format!("object_store source URI '{uri}': {e}"))
+            })?;
+            let key = &parsed.key;
+            let format = ObjectFormat::from_key(key).ok_or_else(|| {
+                DataslipError::ConfigInvalid(format!(
+                    "object_store source URI '{uri}' has unrecognized file extension (expected .parquet/.csv/.ndjson)"
+                ))
+            })?;
+            let compression = match ep.compression {
+                ParquetCompression::Zstd => ObjectCompression::Zstd,
+                ParquetCompression::Snappy => ObjectCompression::Snappy,
+                ParquetCompression::None => ObjectCompression::None,
+            };
+            Ok(Arc::new(ObjectStoreConnector::new(
+                "source",
+                uri,
+                format,
+                compression,
+            )?))
+        }
         other => Err(DataslipError::CapabilityUnsupported(format!(
             "unsupported source connector '{other}'"
         ))),
@@ -874,6 +927,29 @@ fn build_sink_connector(ep: &ParsedEndpoint) -> Result<Arc<dyn SinkConnector>, D
             })?;
             let uri = EnvSecretProvider.get_secret(env_name)?;
             Ok(Arc::new(PostgresConnector::new("target", uri)))
+        }
+        "object_store" => {
+            let uri = ep.path.as_deref().unwrap_or_default();
+            let parsed = dataslip_connectors::object_store::parse_object_uri(uri).map_err(|e| {
+                DataslipError::ConfigInvalid(format!("object_store target URI '{uri}': {e}"))
+            })?;
+            let key = &parsed.key;
+            let format = ObjectFormat::from_key(key).ok_or_else(|| {
+                DataslipError::ConfigInvalid(format!(
+                    "object_store target URI '{uri}' has unrecognized file extension (expected .parquet/.csv/.ndjson)"
+                ))
+            })?;
+            let compression = match ep.compression {
+                ParquetCompression::Zstd => ObjectCompression::Zstd,
+                ParquetCompression::Snappy => ObjectCompression::Snappy,
+                ParquetCompression::None => ObjectCompression::None,
+            };
+            Ok(Arc::new(ObjectStoreConnector::new(
+                "target",
+                uri,
+                format,
+                compression,
+            )?))
         }
         other => Err(DataslipError::CapabilityUnsupported(format!(
             "unsupported target connector '{other}'"
@@ -988,9 +1064,71 @@ fn postgres(
     Ok(out.into())
 }
 
+/// Build an S3 object storage endpoint config dict for `dataslip.transfer(...)`.
+/// `path` is a full object URI such as `s3://bucket/path/to/data.parquet`.
+/// The format is inferred from the file extension (.parquet, .csv, .ndjson).
+#[pyfunction]
+#[pyo3(signature = (path, table=None, include_columns=None))]
+fn s3(
+    py: Python<'_>,
+    path: String,
+    table: Option<String>,
+    include_columns: Option<Vec<String>>,
+) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("connector", "object_store")?;
+    out.set_item("path", path.clone())?;
+    out.set_item("table", table.unwrap_or(path))?;
+    if let Some(cols) = include_columns {
+        out.set_item("include_columns", cols)?;
+    }
+    Ok(out.into())
+}
+
+/// Build a Google Cloud Storage endpoint config dict for `dataslip.transfer(...)`.
+/// `path` is a full object URI such as `gs://bucket/path/to/data.parquet`.
+#[pyfunction]
+#[pyo3(signature = (path, table=None, include_columns=None))]
+fn gs(
+    py: Python<'_>,
+    path: String,
+    table: Option<String>,
+    include_columns: Option<Vec<String>>,
+) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("connector", "object_store")?;
+    out.set_item("path", path.clone())?;
+    out.set_item("table", table.unwrap_or(path))?;
+    if let Some(cols) = include_columns {
+        out.set_item("include_columns", cols)?;
+    }
+    Ok(out.into())
+}
+
+/// Build an Azure Blob Storage endpoint config dict for `dataslip.transfer(...)`.
+/// `path` is a full object URI such as `az://container/path/to/data.parquet`.
+#[pyfunction]
+#[pyo3(signature = (path, table=None, include_columns=None))]
+fn az(
+    py: Python<'_>,
+    path: String,
+    table: Option<String>,
+    include_columns: Option<Vec<String>>,
+) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("connector", "object_store")?;
+    out.set_item("path", path.clone())?;
+    out.set_item("table", table.unwrap_or(path))?;
+    if let Some(cols) = include_columns {
+        out.set_item("include_columns", cols)?;
+    }
+    Ok(out.into())
+}
+
 /// Universal Python transfer API (no YAML needed).
 /// Accepts either URI/path shorthand strings (e.g. `"./orders.csv"`, `"sqlite:///./src.db#orders"`,
-/// `"env://MY_PG_URL#public.orders"`) or dicts from `dataslip.sqlite/parquet/csv/ndjson/postgres(...)`.
+/// `"env://MY_PG_URL#public.orders"`, `"s3://bucket/key.parquet"`) or dicts from
+/// `dataslip.sqlite/parquet/csv/ndjson/postgres/s3/gs/az(...)`.
 #[pyfunction]
 #[pyo3(signature = (
     source,
@@ -1123,6 +1261,9 @@ fn dataslip(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(csv, m)?)?;
     m.add_function(wrap_pyfunction!(ndjson, m)?)?;
     m.add_function(wrap_pyfunction!(postgres, m)?)?;
+    m.add_function(wrap_pyfunction!(s3, m)?)?;
+    m.add_function(wrap_pyfunction!(gs, m)?)?;
+    m.add_function(wrap_pyfunction!(az, m)?)?;
     m.add_function(wrap_pyfunction!(transfer, m)?)?;
     Ok(())
 }

@@ -22,6 +22,8 @@ tokio-postgres = { workspace = true, features = ["with-uuid-1", "with-chrono-0_4
 tokio-postgres-rustls = "0.13"
 tokio-util.workspace = true
 uuid.workspace = true
+object_store = { workspace = true, features = ["aws", "gcp", "azure"] }
+tempfile.workspace = true
 webpki-roots = "0.26"
 
 [dev-dependencies]
