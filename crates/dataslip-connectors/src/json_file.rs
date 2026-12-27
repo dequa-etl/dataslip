@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use arrow_array::builder::StringBuilder;
-use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray};
+use arrow_array::{
+    Array, BooleanArray, Float32Array, Float64Array, Int64Array, RecordBatch, StringArray,
+};
 use arrow_schema::{DataType, Field, Schema};
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -300,6 +302,14 @@ impl SinkConnector for NdjsonConnector {
                             DataType::Float64 => serde_json::json!(col
                                 .as_any()
                                 .downcast_ref::<Float64Array>()
+                                .unwrap()
+                                .value(r)),
+                            // Non-finite Float32 (`NaN`/`Inf`/`-Inf`) serializes as JSON `null`,
+                            // mirroring Float64. JSON has no NaN/Infinity literal, so `null` is the
+                            // only JSON-correct representation (D7: NDJSON non-finite Float policy).
+                            DataType::Float32 => serde_json::json!(col
+                                .as_any()
+                                .downcast_ref::<Float32Array>()
                                 .unwrap()
                                 .value(r)),
                             DataType::Boolean => serde_json::json!(col

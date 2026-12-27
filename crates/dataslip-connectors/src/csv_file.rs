@@ -450,6 +450,10 @@ impl SourceConnector for CsvConnector {
                     let record =
                         record_res.map_err(|e| DataslipError::EncodingViolation(e.to_string()))?;
                     for (bi, &ci) in indices.iter().enumerate() {
+                        // D8: CSV `""` (empty field) round-trips as SQL `NULL`. An empty field is
+                        // read back as `NULL`, and a `NULL` cell is written as an empty field
+                        // (`format_arrow_cell` returns `""` for null, lines 114-116). This means
+                        // CSV cannot distinguish a true empty string from `NULL` on round-trip.
                         match record.get(ci) {
                             Some(v) if !v.is_empty() => builders[bi].append_value(v),
                             _ => builders[bi].append_null(),
