@@ -1137,7 +1137,7 @@ impl SinkConnector for PostgresConnector {
                 .unwrap_or_else(|| ctx.table.name.clone()),
         };
         let qt = self.qualified_table(&write_ref);
-        let client = self.connect().await?;
+        let mut client = self.connect().await?;
         let mut rows_written = 0u64;
         let mut bytes_written = 0u64;
 
@@ -1189,7 +1189,13 @@ impl SinkConnector for PostgresConnector {
                         updates.join(", ")
                     )
                 };
-                let stmt = client
+                // Wrap the upsert batch in an explicit BEGIN/COMMIT so a mid-batch
+                // failure never leaves partial rows committed (D9).
+                let tx = client
+                    .transaction()
+                    .await
+                    .map_err(|e| DataslipError::TransientNetwork(e.to_string()))?;
+                let stmt = tx
                     .prepare(&sql)
                     .await
                     .map_err(|e| DataslipError::TransientNetwork(e.to_string()))?;
@@ -1342,11 +1348,13 @@ impl SinkConnector for PostgresConnector {
                         .iter()
                         .map(|p| p.as_ref() as &(dyn ToSql + Sync))
                         .collect();
-                    client
-                        .execute(&stmt, &refs)
+                    tx.execute(&stmt, &refs)
                         .await
                         .map_err(|e| DataslipError::DataConstraintViolation(e.to_string()))?;
                 }
+                tx.commit()
+                    .await
+                    .map_err(|e| DataslipError::Io(e.to_string()))?;
             } else {
                 // Fast streaming COPY FROM STDIN path (single wire stream per batch)
                 let copy_sql = format!("COPY {qt} ({col_names}) FROM STDIN WITH (FORMAT csv)");
