@@ -77,7 +77,7 @@ Do **not** treat the following targets as production-ready until validated again
 
 ## 4. Operational Readiness Checklist
 
-Operational runbook documented in [docs/OPERATIONS.md](docs/OPERATIONS.md) with repo-side deployment templates under [`deploy/`](deploy/). Confirm each item in your target deployment environment before production cutover:
+Operational runbook documented in [docs/OPERATIONS.md](docs/OPERATIONS.md) with repo-side deployment templates under [deploy/](deploy/). Confirm each item in your target deployment environment before production cutover:
 
 - [ ] **Dedicated persistent volume** — Mounted for SQLite checkpoint DB (WAL mode requires POSIX/local filesystem; avoid NFS/SMB). *Template ready in [deploy/docker-compose.prod.yml](deploy/docker-compose.prod.yml) (`dataslip_state`, `driver: local`, `10001:10001`); provision in target env.*
 - [ ] **Automated checkpoint DB backup & retention** — Policy defined and restore tested. *Script ready in [deploy/backup-checkpoint.sh](deploy/backup-checkpoint.sh) (online `.backup`, `PRAGMA integrity_check;`, `RETENTION_DAYS=30`); install `sqlite3`, schedule in target env, and test restore.*

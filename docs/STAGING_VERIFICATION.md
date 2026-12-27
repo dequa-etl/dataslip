@@ -18,6 +18,7 @@ Inspected from `Cargo.toml`, `crates/dataslip-connectors/Cargo.toml`, and `crate
   - `crates/dataslip-connectors/src/csv_file.rs` (`CsvConnector`) — local filesystem only
   - `crates/dataslip-connectors/src/json_file.rs` (`NdjsonConnector`) — local filesystem only
   - `crates/dataslip-connectors/src/postgres.rs` (`PostgresConnector`) — native PostgreSQL (`tokio-postgres` + `tokio-postgres-rustls` + `rustls` with `ring` + `webpki-roots`)
+  - *(Shared wrapper module: `crates/dataslip-connectors/src/rename_cast.rs` — `RenameCastSource` / `parse_cast_type`, reused by `dataslip-cli` and `dataslip-python`)*
 - **Not yet implemented in `crates/dataslip-connectors/`:** MySQL, MSSQL (SQL Server), Snowflake (ADBC), Databricks (ADBC), BigQuery (ADBC), and Cloud Object Storage (`S3` / `GCS` / `Azure Blob` — no `object_store` dependency present).
 
 ### Target Status Matrix
