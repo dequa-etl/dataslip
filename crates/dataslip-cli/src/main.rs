@@ -8,8 +8,8 @@ use dataslip_compare::{
     canonical_row_hash, compare_tier1_or_diff, encode_composite_key, Fingerprint, KeyHash,
 };
 use dataslip_connectors::{
-    CsvConnector, NdjsonConnector, ParquetCompression, ParquetConnector, PostgresConnector,
-    SqliteConnector,
+    parse_cast_type, CsvConnector, NdjsonConnector, ParquetCompression, ParquetConnector,
+    PostgresConnector, RenameCastSource, SqliteConnector,
 };
 use dataslip_core::{
     resolve_column_matches, AutoMatchMode, CheckpointStore, DataslipError, EnvSecretProvider,
@@ -161,6 +161,10 @@ struct WriteSpec {
 struct SchemaSpec {
     #[serde(default)]
     transforms: BTreeMap<String, EpochTransformSpec>,
+    #[serde(default)]
+    rename: BTreeMap<String, String>,
+    #[serde(default)]
+    cast: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -531,7 +535,11 @@ async fn run(cli: Cli) -> Result<ExitCode, DataslipError> {
             let spec: JobYaml = serde_yaml::from_str(&raw)
                 .map_err(|e| DataslipError::ConfigInvalid(format!("invalid yaml: {e}")))?;
 
-            let transforms = spec.schema.map(|s| s.transforms).unwrap_or_default();
+            let transforms = spec
+                .schema
+                .as_ref()
+                .map(|s| s.transforms.clone())
+                .unwrap_or_default();
             let runtime = spec.runtime.unwrap_or_default();
             let retry_policy = dataslip_core::RetryPolicy {
                 max_retries: runtime.max_retries.unwrap_or(3),
@@ -539,10 +547,25 @@ async fn run(cli: Cli) -> Result<ExitCode, DataslipError> {
                 max_backoff_ms: runtime.max_backoff_ms.unwrap_or(5_000),
             };
 
-            let source = build_source(&spec.source)?;
+            let mut source = build_source(&spec.source)?;
             let sink = build_sink(&spec.target)?;
             let ckpt = Arc::new(SqliteCheckpointStore::open(&spec.checkpoint.path)?);
             let engine = TransferEngine::new(ckpt);
+
+            let rename_map = spec
+                .schema
+                .as_ref()
+                .map(|s| s.rename.clone())
+                .unwrap_or_default();
+            let mut cast_map = BTreeMap::new();
+            if let Some(ref sc) = spec.schema {
+                for (col, ty_str) in &sc.cast {
+                    cast_map.insert(col.clone(), parse_cast_type(ty_str)?);
+                }
+            }
+            if !rename_map.is_empty() || !cast_map.is_empty() {
+                source = Arc::new(RenameCastSource::new(source, rename_map.clone(), cast_map));
+            }
 
             let src_table_ref = TableRef {
                 catalog: None,
@@ -565,14 +588,22 @@ async fn run(cli: Cli) -> Result<ExitCode, DataslipError> {
                         .map(|c| c.name)
                         .collect::<Vec<_>>()
                 } else {
-                    spec.source.include_columns
+                    spec.source
+                        .include_columns
+                        .into_iter()
+                        .map(|c| rename_map.get(&c).cloned().unwrap_or(c))
+                        .collect()
                 };
                 base_cols
                     .into_iter()
                     .filter(|c| !spec.source.exclude_columns.iter().any(|ex| ex == c))
                     .collect()
             } else {
-                spec.source.include_columns
+                spec.source
+                    .include_columns
+                    .into_iter()
+                    .map(|c| rename_map.get(&c).cloned().unwrap_or(c))
+                    .collect()
             };
 
             if auto_approve_mapping {

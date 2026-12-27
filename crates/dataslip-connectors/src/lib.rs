@@ -7,6 +7,7 @@ pub mod csv_file;
 pub mod json_file;
 pub mod parquet_file;
 pub mod postgres;
+pub mod rename_cast;
 pub mod sqlite;
 
 use std::sync::Arc;
@@ -18,6 +19,7 @@ pub use csv_file::CsvConnector;
 pub use json_file::NdjsonConnector;
 pub use parquet_file::{ParquetCompression, ParquetConnector};
 pub use postgres::PostgresConnector;
+pub use rename_cast::{parse_cast_type, RenameCastSource};
 pub use sqlite::SqliteConnector;
 
 /// Converts `CanonicalType` to an Arrow `DataType`.
