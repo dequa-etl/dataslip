@@ -860,7 +860,7 @@ async fn run(cli: Cli) -> Result<ExitCode, DataslipError> {
                 serde_json::to_string_pretty(&out).map_err(|e| DataslipError::Io(e.to_string()))?
             );
             if fail_on_drift && drifted {
-                Ok(ExitCode::from(1))
+                Ok(ExitCode::from(4))
             } else {
                 Ok(ExitCode::SUCCESS)
             }

@@ -174,11 +174,17 @@ impl SourceConnector for NdjsonConnector {
                     if trimmed.is_empty() {
                         continue;
                     }
-                    let obj: serde_json::Value = serde_json::from_str(trimmed)
-                        .map_err(|e| DataslipError::EncodingViolation(e.to_string()))?;
+                    let obj: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+                        DataslipError::SchemaMismatch(format!("invalid NDJSON line: {e}"))
+                    })?;
                     for (bi, col_name) in requested_cols.iter().enumerate() {
                         match obj.get(col_name) {
-                            None | Some(serde_json::Value::Null) => builders[bi].append_null(),
+                            None => {
+                                return Err(DataslipError::SchemaMismatch(format!(
+                                    "NDJSON row missing requested column '{col_name}'"
+                                )));
+                            }
+                            Some(serde_json::Value::Null) => builders[bi].append_null(),
                             Some(serde_json::Value::String(s)) => builders[bi].append_value(s),
                             Some(other) => builders[bi].append_value(other.to_string()),
                         }

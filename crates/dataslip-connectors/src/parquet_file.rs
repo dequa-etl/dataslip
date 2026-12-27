@@ -149,7 +149,7 @@ impl SourceConnector for ParquetConnector {
             let res = (|| -> Result<(), DataslipError> {
                 let file = File::open(&path).map_err(|e| DataslipError::Io(e.to_string()))?;
                 let mut builder = ParquetRecordBatchReaderBuilder::try_new(file)
-                    .map_err(|e| DataslipError::Io(e.to_string()))?
+                    .map_err(|e| DataslipError::SchemaMismatch(e.to_string()))?
                     .with_batch_size(batch_rows);
                 if !projected_cols.is_empty() {
                     let schema = builder.schema().clone();

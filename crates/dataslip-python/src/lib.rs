@@ -43,6 +43,7 @@ fn into_py_err(e: DataslipError, py: Python) -> PyErr {
         DataslipError::EncodingViolation(_) => (1u8, false, "encoding_violation"),
         DataslipError::ConfigInvalid(_) => (2u8, false, "config_invalid"),
         DataslipError::Io(_) => (1u8, false, "io"),
+        DataslipError::Cancelled(_) => (4u8, false, "cancelled"),
     };
     let msg = e.to_string();
     let py_err = PyRuntimeError::new_err(msg);

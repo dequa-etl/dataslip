@@ -400,9 +400,9 @@ async fn s9_mid_transfer_cancellation_marks_failed_and_finalizes_cancelled() {
         .await
         .expect_err("mid-stream cancellation must return error");
 
-    assert_eq!(err, DataslipError::Io("transfer cancelled".into()));
+    assert_eq!(err, DataslipError::Cancelled("transfer cancelled".into()));
     assert!(!err.is_retryable());
-    assert_eq!(err.exit_code(), 1);
+    assert_eq!(err.exit_code(), 4);
 
     // Job must NOT be Committed.
     let job = store
@@ -487,7 +487,10 @@ async fn s9_pre_cancelled_resume_behavior() {
         "s9_pre_cancelled_resume_behavior: res={res:?}, read_calls={read_calls:?}, finalize_calls={finalize_calls:?}"
     );
     assert!(
-        matches!(res, Err(DataslipError::Io(ref msg)) if msg == "transfer cancelled"),
+        matches!(
+            res,
+            Err(DataslipError::Cancelled(ref msg)) if msg == "transfer cancelled"
+        ),
         "expected cancellation error, got {res:?}"
     );
     assert!(

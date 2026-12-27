@@ -210,7 +210,17 @@ impl PostgresConnector {
             SslMode::Require => self.connect_tls(raw).await,
             SslMode::Prefer => match self.connect_tls(raw).await {
                 Ok(client) => Ok(client),
-                Err(_) => self.connect_no_tls(raw).await,
+                Err(e) => {
+                    // Only fall back to NoTls on transient network errors (TLS handshake,
+                    // connection refused). AuthFailed/ConfigInvalid errors indicate the
+                    // server is reachable but rejects the connection—falling back to NoTls
+                    // would not help and would mask the real error.
+                    if matches!(e, DataslipError::TransientNetwork(_)) {
+                        self.connect_no_tls(raw).await
+                    } else {
+                        Err(e)
+                    }
+                }
             },
         }
     }
@@ -594,6 +604,11 @@ impl Connector for PostgresConnector {
     }
 
     async fn close(&self) -> Result<(), DataslipError> {
+        // Roll back and drop all snapshot clients.
+        let mut snapshots = self.snapshots.lock().await;
+        for (_epoch, client) in snapshots.drain() {
+            let _ = client.batch_execute("ROLLBACK;").await;
+        }
         Ok(())
     }
 }
@@ -892,8 +907,15 @@ impl SourceConnector for PostgresConnector {
             if count > 0 {
                 let arrays: Vec<Arc<dyn Array>> =
                     builders.into_iter().map(PgColBuilder::finish).collect();
-                if let Ok(batch) = RecordBatch::try_new(Arc::clone(&arrow_schema), arrays) {
-                    let _ = tx.send(Ok(batch)).await;
+                match RecordBatch::try_new(Arc::clone(&arrow_schema), arrays) {
+                    Ok(batch) => {
+                        let _ = tx.send(Ok(batch)).await;
+                    }
+                    Err(e) => {
+                        let _ = tx
+                            .send(Err(DataslipError::SchemaMismatch(e.to_string())))
+                            .await;
+                    }
                 }
             }
             let _ = client.batch_execute("COMMIT;").await;

@@ -44,6 +44,10 @@ pub enum DataslipError {
 
     #[error("I/O error: {0}")]
     Io(String),
+
+    /// Operation was cancelled by the user (distinct from runtime errors).
+    #[error("operation cancelled: {0}")]
+    Cancelled(String),
 }
 
 impl DataslipError {
@@ -56,11 +60,13 @@ impl DataslipError {
     }
 
     /// Maps error categories to CLI process exit codes:
+    /// - `4`: operation cancelled by user
     /// - `3`: auth error
     /// - `2`: config/capability/schema pre-flight error
     /// - `1`: runtime/transfer failure
     pub fn exit_code(&self) -> u8 {
         match self {
+            Self::Cancelled(_) => 4,
             Self::AuthFailed(_) => 3,
             Self::ConfigInvalid(_) | Self::SchemaMismatch(_) | Self::CapabilityUnsupported(_) => 2,
             _ => 1,
@@ -96,10 +102,12 @@ mod tests {
         assert!(!DataslipError::EncodingViolation("utf8".into()).is_retryable());
         assert!(!DataslipError::ConfigInvalid("missing".into()).is_retryable());
         assert!(!DataslipError::Io("disk".into()).is_retryable());
+        assert!(!DataslipError::Cancelled("user".into()).is_retryable());
     }
 
     #[test]
     fn test_exit_codes() {
+        assert_eq!(DataslipError::Cancelled("user".into()).exit_code(), 4);
         assert_eq!(DataslipError::AuthFailed("denied".into()).exit_code(), 3);
         assert_eq!(DataslipError::ConfigInvalid("bad".into()).exit_code(), 2);
         assert_eq!(DataslipError::SchemaMismatch("bad".into()).exit_code(), 2);

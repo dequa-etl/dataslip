@@ -170,7 +170,7 @@ async fn scenario_1_corrupted_parquet_files() {
         error_variant(&read_err)
     );
     assert!(matches!(desc_err, DataslipError::SchemaMismatch(_)));
-    assert!(matches!(read_err, DataslipError::Io(_)));
+    assert!(matches!(read_err, DataslipError::SchemaMismatch(_)));
 
     // 1b. Truncated footer
     let valid_path = dir.path().join("valid.parquet");
@@ -193,7 +193,7 @@ async fn scenario_1_corrupted_parquet_files() {
         error_variant(&read_err)
     );
     assert!(matches!(desc_err, DataslipError::SchemaMismatch(_)));
-    assert!(matches!(read_err, DataslipError::Io(_)));
+    assert!(matches!(read_err, DataslipError::SchemaMismatch(_)));
 
     // 1c. Wrong magic bytes (flip header & footer PAR1 -> BAD1)
     let mut bad_magic = valid_bytes.clone();
@@ -216,7 +216,7 @@ async fn scenario_1_corrupted_parquet_files() {
         error_variant(&read_err)
     );
     assert!(matches!(desc_err, DataslipError::SchemaMismatch(_)));
-    assert!(matches!(read_err, DataslipError::Io(_)));
+    assert!(matches!(read_err, DataslipError::SchemaMismatch(_)));
 
     // 1d. Full TransferEngine integration on corrupted parquet
     let dst_db = dir.path().join("dst.db");
@@ -257,7 +257,7 @@ async fn scenario_1_corrupted_parquet_files() {
 async fn scenario_2_truncated_and_empty_csv_ndjson() {
     let dir = TempDir::new().expect("tempdir");
 
-    // 2a. Unclosed quote in CSV
+    // 2a. Unclosed quote in CSV (now returns EncodingViolation, not silently accepted)
     let csv_unclosed = dir.path().join("unclosed.csv");
     fs::write(&csv_unclosed, "id,name\n1,\"alice\n").expect("write csv");
     let csv_src = CsvConnector::new("csv", &csv_unclosed);
@@ -282,6 +282,7 @@ async fn scenario_2_truncated_and_empty_csv_ndjson() {
         }
         Err(e) => {
             println!("[S2a csv unclosed quote] Err={} ({e})", error_variant(e));
+            assert!(matches!(e, DataslipError::EncodingViolation(_)));
         }
     }
 
@@ -306,7 +307,7 @@ async fn scenario_2_truncated_and_empty_csv_ndjson() {
         error_variant(&read_err)
     );
     assert!(matches!(desc_err, DataslipError::SchemaMismatch(_)));
-    assert!(matches!(read_err, DataslipError::EncodingViolation(_)));
+    assert!(matches!(read_err, DataslipError::SchemaMismatch(_)));
 
     // 2c. Empty 0-byte CSV
     let csv_empty = dir.path().join("empty.csv");
@@ -445,29 +446,22 @@ async fn scenario_4_schema_mismatches() {
     );
     assert!(matches!(csv_err, DataslipError::SchemaMismatch(_)));
 
-    // 4c. Missing requested include_columns in NDJSON (check actual behavior!)
+    // 4c. Missing requested include_columns in NDJSON (now returns SchemaMismatch, consistent with Parquet/CSV)
     let ndj_path = dir.path().join("data.ndjson");
     fs::write(&ndj_path, "{\"id\":\"1\",\"name\":\"alice\"}\n").expect("write ndjson");
     let ndj_src = NdjsonConnector::new("ndj", &ndj_path);
-    let ndj_res = read_all_batches(
+    let ndj_err = read_all_batches(
         &ndj_src,
         "data.ndjson",
         vec!["id".into(), "no_such_col".into()],
     )
-    .await;
-    match &ndj_res {
-        Ok(batches) => {
-            let missing_col = batches[0].column(1);
-            println!(
-                "[S4c ndjson missing col] OBSERVED Ok (silently returned NULL: is_null={}) — inconsistent with Parquet/CSV SchemaMismatch!",
-                missing_col.is_null(0)
-            );
-            assert!(missing_col.is_null(0));
-        }
-        Err(e) => {
-            println!("[S4c ndjson missing col] Err={} ({e})", error_variant(e));
-        }
-    }
+    .await
+    .unwrap_err();
+    println!(
+        "[S4c ndjson missing col] read={} ({ndj_err})",
+        error_variant(&ndj_err)
+    );
+    assert!(matches!(ndj_err, DataslipError::SchemaMismatch(_)));
 
     // 4d. Column count mismatch in CSV
     let csv_mismatch = dir.path().join("mismatch.csv");

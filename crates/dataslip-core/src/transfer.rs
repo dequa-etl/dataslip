@@ -493,7 +493,7 @@ impl TransferEngine {
                 break;
             }
             if cancel.is_cancelled() {
-                run_error = Some(DataslipError::Io("transfer cancelled".into()));
+                run_error = Some(DataslipError::Cancelled("transfer cancelled".into()));
                 break;
             }
 
@@ -567,7 +567,7 @@ impl TransferEngine {
                 let mut bytes = 0u64;
                 while let Some(item) = src_stream.next().await {
                     if pump_cancel.is_cancelled() {
-                        return Err(DataslipError::Io("transfer cancelled".into()));
+                        return Err(DataslipError::Cancelled("transfer cancelled".into()));
                     }
                     let batch = item?;
                     let batch = if pump_transforms.is_empty() {
@@ -783,7 +783,7 @@ impl TransferEngine {
                                     sc.name, req.target_table.name
                                 )));
                             };
-                            if tc.data_type != sc.data_type {
+                            if !sink.types_compatible(&tc.data_type, &sc.data_type) {
                                 return Err(DataslipError::SchemaMismatch(format!(
                                     "type mismatch for column '{}': source={:?}, target={:?}",
                                     sc.name, sc.data_type, tc.data_type
@@ -904,7 +904,14 @@ impl TransferEngine {
         let mut total_rows_written = 0u64;
         let mut total_bytes = 0u64;
         let mut parts_ok = succeeded_ids.len() as u64;
-        let mut remaining_limit = req.row_limit;
+        // Subtract rows already committed in succeeded partitions so row_limit
+        // is not reset on resume (D15).
+        let already_committed: u64 = existing_parts
+            .iter()
+            .filter(|p| p.state == PartitionState::Succeeded)
+            .map(|p| p.rows_written)
+            .sum();
+        let mut remaining_limit = req.row_limit.map(|l| l.saturating_sub(already_committed));
 
         for partition in &partitions {
             if remaining_limit == Some(0) {
@@ -921,7 +928,7 @@ impl TransferEngine {
                     .checkpoints
                     .update_job_status(resume_job_id, JobStatus::Failed)
                     .await;
-                return Err(DataslipError::Io("transfer cancelled".into()));
+                return Err(DataslipError::Cancelled("transfer cancelled".into()));
             }
             let r_init = budget.acquire_reader(1).await?;
             let w_init = budget.acquire_writer(1).await?;
@@ -979,7 +986,7 @@ impl TransferEngine {
                 let mut bytes = 0u64;
                 while let Some(item) = src_stream.next().await {
                     if pump_cancel.is_cancelled() {
-                        return Err(DataslipError::Io("transfer cancelled".into()));
+                        return Err(DataslipError::Cancelled("transfer cancelled".into()));
                     }
                     let batch = item?;
                     let batch = if pump_transforms.is_empty() {

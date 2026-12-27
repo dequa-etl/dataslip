@@ -37,6 +37,33 @@ impl DialectQuoter for NoopQuoter {
     }
 }
 
+/// Detect unclosed quoted fields at EOF in CSV content (D12).
+///
+/// Walks the raw text tracking quote state. Returns `true` if a quoted
+/// field is still open when the content ends (i.e. an odd number of
+/// unescaped quote characters within a field that reaches EOF).
+fn has_unclosed_quote(content: &str, _delimiter: u8) -> bool {
+    let mut in_quotes = false;
+    let mut chars = content.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            if in_quotes {
+                // Inside a quoted field: check if this is an escaped quote ("").
+                if chars.peek() == Some(&'"') {
+                    chars.next(); // consume the escaped quote
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                in_quotes = true;
+            }
+        }
+        // Newlines and delimiters do not affect quote state;
+        // quoted fields may span multiple lines.
+    }
+    in_quotes
+}
+
 /// Local CSV connector backed by the `csv` crate (full RFC-4180 support,
 /// including multiline quoted fields, escaped quotes, and custom delimiters).
 pub struct CsvConnector {
@@ -402,10 +429,20 @@ impl SourceConnector for CsvConnector {
 
         tokio::task::spawn_blocking(move || {
             let res = (|| -> Result<(), DataslipError> {
+                // Read raw file content to detect unclosed quotes at EOF (D12).
+                let raw_bytes =
+                    std::fs::read(&path).map_err(|e| DataslipError::Io(e.to_string()))?;
+                let raw_content = std::str::from_utf8(&raw_bytes).map_err(|e| {
+                    DataslipError::EncodingViolation(format!("invalid UTF-8 in CSV file: {e}"))
+                })?;
+                if has_unclosed_quote(raw_content, delim) {
+                    return Err(DataslipError::EncodingViolation(
+                        "unclosed quoted field at end of CSV file".into(),
+                    ));
+                }
                 let mut rdr = csv::ReaderBuilder::new()
                     .delimiter(delim)
-                    .from_path(&path)
-                    .map_err(|e| DataslipError::Io(e.to_string()))?;
+                    .from_reader(raw_content.as_bytes());
                 let all_headers: Vec<String> = rdr
                     .headers()
                     .map_err(|e| DataslipError::EncodingViolation(e.to_string()))?
