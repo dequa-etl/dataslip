@@ -22,50 +22,11 @@ use tokio_util::sync::CancellationToken;
 
 static TOKIO_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
-/// Structured Python error for `dataslip` (D10).
-///
-/// Exposes `exit_code`, `retryable`, and `kind` so callers can handle errors
-/// granularly instead of catching a flattened `PyRuntimeError`.
-///
-/// Note: with the `abi3` limited API (used by CI), PyO3 does not allow
-/// subclassing native exception types such as `PyRuntimeError`, so this is a
-/// standalone exception class rather than a `RuntimeError` subclass.
-#[pyclass]
-struct DataslipPyError {
-    exit_code: u8,
-    retryable: bool,
-    kind: String,
-    message: String,
-}
-
-#[pymethods]
-impl DataslipPyError {
-    #[getter]
-    fn exit_code(&self) -> u8 {
-        self.exit_code
-    }
-
-    #[getter]
-    fn retryable(&self) -> bool {
-        self.retryable
-    }
-
-    #[getter]
-    fn kind(&self) -> String {
-        self.kind.clone()
-    }
-
-    #[getter]
-    fn message(&self) -> String {
-        self.message.clone()
-    }
-
-    fn __str__(&self) -> String {
-        self.message.clone()
-    }
-}
-
 /// Convert a `DataslipError` into a structured Python exception (D10).
+///
+/// Uses `PyRuntimeError` as the base (so `except RuntimeError` keeps working)
+/// while attaching `exit_code`, `retryable`, and `kind` attributes so callers
+/// can handle errors granularly instead of catching a flattened `PyRuntimeError`.
 fn into_py_err(e: DataslipError, py: Python) -> PyErr {
     let (exit_code, retryable, kind) = match &e {
         DataslipError::TransientNetwork(_) => (1u8, true, "transient_network"),
@@ -83,20 +44,18 @@ fn into_py_err(e: DataslipError, py: Python) -> PyErr {
         DataslipError::Io(_) => (1u8, false, "io"),
     };
     let msg = e.to_string();
-    let kind = kind.to_string();
-    let err = DataslipPyError {
-        exit_code,
-        retryable,
-        kind,
-        message: msg,
-    };
-    match Py::new(py, err) {
-        Ok(py_err) => {
-            let any: Bound<'_, PyAny> = py_err.into_pyobject(py).unwrap().into_any();
-            PyErr::from_value(any)
-        }
-        Err(err) => err,
+    let py_err = PyRuntimeError::new_err(msg);
+    let bound = py_err.into_pyobject(py).unwrap();
+    if let Err(e) = bound.setattr("exit_code", exit_code) {
+        return e;
     }
+    if let Err(e) = bound.setattr("retryable", retryable) {
+        return e;
+    }
+    if let Err(e) = bound.setattr("kind", kind) {
+        return e;
+    }
+    PyErr::from_value(bound.into_any())
 }
 
 fn get_runtime() -> PyResult<&'static tokio::runtime::Runtime> {
@@ -1165,7 +1124,5 @@ fn dataslip(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ndjson, m)?)?;
     m.add_function(wrap_pyfunction!(postgres, m)?)?;
     m.add_function(wrap_pyfunction!(transfer, m)?)?;
-    m.add_class::<DataslipPyError>()?;
-    m.add("DataslipError", m.getattr("DataslipPyError")?)?;
     Ok(())
 }
