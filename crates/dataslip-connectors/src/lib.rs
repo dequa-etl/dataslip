@@ -3,9 +3,11 @@
 //! - `parquet_file`: production-supported local Apache Parquet connector
 //! - `postgres`: native PostgreSQL connector (`tokio-postgres`)
 //! - `object_store`: S3/GCS/Azure/OSS object storage connector (`object_store`)
+//! - `mysql`: MySQL database connector (`mysql_async`)
 
 pub mod csv_file;
 pub mod json_file;
+pub mod mysql;
 pub mod object_store;
 pub mod parquet_file;
 pub mod postgres;
@@ -19,6 +21,7 @@ use dataslip_core::{CanonicalColumn, CanonicalSchema, CanonicalType, DataslipErr
 
 pub use csv_file::CsvConnector;
 pub use json_file::NdjsonConnector;
+pub use mysql::MySqlConnector;
 pub use object_store::{ObjectCompression, ObjectFormat, ObjectStoreConnector};
 pub use parquet_file::{ParquetCompression, ParquetConnector};
 pub use postgres::PostgresConnector;

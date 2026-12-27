@@ -6,8 +6,8 @@ use dataslip_compare::{
     Fingerprint, KeyHash,
 };
 use dataslip_connectors::{
-    parse_cast_type, CsvConnector, NdjsonConnector, ObjectCompression, ObjectFormat,
-    ObjectStoreConnector, ParquetCompression, ParquetConnector, PostgresConnector,
+    parse_cast_type, CsvConnector, MySqlConnector, NdjsonConnector, ObjectCompression,
+    ObjectFormat, ObjectStoreConnector, ParquetCompression, ParquetConnector, PostgresConnector,
     RenameCastSource, SqliteConnector,
 };
 use dataslip_core::{
@@ -712,6 +712,27 @@ fn parse_endpoint_str(spec: &str, role: &str) -> PyResult<ParsedEndpoint> {
         });
     }
 
+    // MySQL URIs: mysql://user:pass@host:3306/dbname
+    if let Some(rest) = base.strip_prefix("mysql://") {
+        if rest.is_empty() {
+            return Err(PyValueError::new_err(format!(
+                "{role} MySQL URI '{base}' missing connection details (expected mysql://user:pass@host:3306/db)"
+            )));
+        }
+        return Ok(ParsedEndpoint {
+            connector: "mysql".to_string(),
+            path: Some(base.to_string()),
+            uri_env: None,
+            schema: None,
+            table: frag
+                .filter(|f| !f.is_empty())
+                .map(|f| f.to_string())
+                .unwrap_or_else(|| rest.to_string()),
+            compression,
+            include_columns: Vec::new(),
+        });
+    }
+
     // Plain file path: infer connector from extension.
     let ext = std::path::Path::new(base)
         .extension()
@@ -827,7 +848,7 @@ fn parse_endpoint_obj(obj: &Bound<'_, PyAny>, role: &str) -> PyResult<ParsedEndp
         }
         other => {
             return Err(PyValueError::new_err(format!(
-            "unsupported {role} connector '{other}' (expected sqlite|parquet|csv|ndjson|object_store|postgres)"
+            "unsupported {role} connector '{other}' (expected sqlite|parquet|csv|ndjson|object_store|mysql|postgres)"
         )))
         }
     }
@@ -896,6 +917,10 @@ fn build_source_connector(ep: &ParsedEndpoint) -> Result<Arc<dyn SourceConnector
                 compression,
             )?))
         }
+        "mysql" => {
+            let uri = ep.path.as_deref().unwrap_or_default();
+            Ok(Arc::new(MySqlConnector::new("source", uri)))
+        }
         other => Err(DataslipError::CapabilityUnsupported(format!(
             "unsupported source connector '{other}'"
         ))),
@@ -950,6 +975,10 @@ fn build_sink_connector(ep: &ParsedEndpoint) -> Result<Arc<dyn SinkConnector>, D
                 format,
                 compression,
             )?))
+        }
+        "mysql" => {
+            let uri = ep.path.as_deref().unwrap_or_default();
+            Ok(Arc::new(MySqlConnector::new("target", uri)))
         }
         other => Err(DataslipError::CapabilityUnsupported(format!(
             "unsupported target connector '{other}'"
@@ -1125,10 +1154,30 @@ fn az(
     Ok(out.into())
 }
 
+/// Build a MySQL endpoint config dict for `dataslip.transfer(...)`.
+/// `path` is a full MySQL connection URL such as `mysql://user:pass@host:3306/dbname`.
+#[pyfunction]
+#[pyo3(signature = (path, table=None, include_columns=None))]
+fn mysql(
+    py: Python<'_>,
+    path: String,
+    table: Option<String>,
+    include_columns: Option<Vec<String>>,
+) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("connector", "mysql")?;
+    out.set_item("path", path.clone())?;
+    out.set_item("table", table.unwrap_or(path))?;
+    if let Some(cols) = include_columns {
+        out.set_item("include_columns", cols)?;
+    }
+    Ok(out.into())
+}
+
 /// Universal Python transfer API (no YAML needed).
 /// Accepts either URI/path shorthand strings (e.g. `"./orders.csv"`, `"sqlite:///./src.db#orders"`,
-/// `"env://MY_PG_URL#public.orders"`, `"s3://bucket/key.parquet"`) or dicts from
-/// `dataslip.sqlite/parquet/csv/ndjson/postgres/s3/gs/az(...)`.
+/// `"env://MY_PG_URL#public.orders"`, `"s3://bucket/key.parquet"`, `"mysql://user:pass@host:3306/db"`) or dicts from
+/// `dataslip.sqlite/parquet/csv/ndjson/postgres/s3/gs/az/mysql(...)`.
 #[pyfunction]
 #[pyo3(signature = (
     source,
@@ -1264,6 +1313,7 @@ fn dataslip(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(s3, m)?)?;
     m.add_function(wrap_pyfunction!(gs, m)?)?;
     m.add_function(wrap_pyfunction!(az, m)?)?;
+    m.add_function(wrap_pyfunction!(mysql, m)?)?;
     m.add_function(wrap_pyfunction!(transfer, m)?)?;
     Ok(())
 }

@@ -40,3 +40,4 @@ tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4"] }
 object_store = "0.7"
+mysql_async = "0.37"

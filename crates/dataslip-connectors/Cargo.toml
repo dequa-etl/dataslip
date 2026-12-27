@@ -24,6 +24,7 @@ tokio-util.workspace = true
 uuid.workspace = true
 object_store = { workspace = true, features = ["aws", "gcp", "azure"] }
 tempfile.workspace = true
+mysql_async.workspace = true
 webpki-roots = "0.26"
 
 [dev-dependencies]
