@@ -17,9 +17,87 @@ use dataslip_core::{
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
+use pyo3::{Bound, IntoPyObject, PyAny};
 use tokio_util::sync::CancellationToken;
 
 static TOKIO_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+/// Structured Python error for `dataslip` (D10).
+///
+/// Exposes `exit_code`, `retryable`, and `kind` so callers can handle errors
+/// granularly instead of catching a flattened `PyRuntimeError`.
+///
+/// Note: with the `abi3` limited API (used by CI), PyO3 does not allow
+/// subclassing native exception types such as `PyRuntimeError`, so this is a
+/// standalone exception class rather than a `RuntimeError` subclass.
+#[pyclass]
+struct DataslipPyError {
+    exit_code: u8,
+    retryable: bool,
+    kind: String,
+    message: String,
+}
+
+#[pymethods]
+impl DataslipPyError {
+    #[getter]
+    fn exit_code(&self) -> u8 {
+        self.exit_code
+    }
+
+    #[getter]
+    fn retryable(&self) -> bool {
+        self.retryable
+    }
+
+    #[getter]
+    fn kind(&self) -> String {
+        self.kind.clone()
+    }
+
+    #[getter]
+    fn message(&self) -> String {
+        self.message.clone()
+    }
+
+    fn __str__(&self) -> String {
+        self.message.clone()
+    }
+}
+
+/// Convert a `DataslipError` into a structured Python exception (D10).
+fn into_py_err(e: DataslipError, py: Python) -> PyErr {
+    let (exit_code, retryable, kind) = match &e {
+        DataslipError::TransientNetwork(_) => (1u8, true, "transient_network"),
+        DataslipError::Throttled(_) => (1u8, true, "throttled"),
+        DataslipError::SerializationConflict(_) => (1u8, true, "serialization_conflict"),
+        DataslipError::AuthFailed(_) => (3u8, false, "auth_failed"),
+        DataslipError::SchemaMismatch(_) => (2u8, false, "schema_mismatch"),
+        DataslipError::CapabilityUnsupported(_) => (2u8, false, "capability_unsupported"),
+        DataslipError::OversizedBatch { .. } => (1u8, false, "oversized_batch"),
+        DataslipError::CheckpointCorrupt(_) => (1u8, false, "checkpoint_corrupt"),
+        DataslipError::SchemaChangedOnResume { .. } => (2u8, false, "schema_changed_on_resume"),
+        DataslipError::DataConstraintViolation(_) => (1u8, false, "data_constraint_violation"),
+        DataslipError::EncodingViolation(_) => (1u8, false, "encoding_violation"),
+        DataslipError::ConfigInvalid(_) => (2u8, false, "config_invalid"),
+        DataslipError::Io(_) => (1u8, false, "io"),
+    };
+    let msg = e.to_string();
+    let kind = kind.to_string();
+    let err = DataslipPyError {
+        exit_code,
+        retryable,
+        kind,
+        message: msg,
+    };
+    match Py::new(py, err) {
+        Ok(py_err) => {
+            let any: Bound<'_, PyAny> = py_err.into_pyobject(py).unwrap().into_any();
+            PyErr::from_value(any)
+        }
+        Err(err) => err,
+    }
+}
 
 fn get_runtime() -> PyResult<&'static tokio::runtime::Runtime> {
     if let Some(rt) = TOKIO_RUNTIME.get() {
@@ -126,7 +204,7 @@ fn transfer_sqlite_to_parquet(
                     .await
             })
         })
-        .map_err(|e| PyRuntimeError::new_err(format!("{e}")))?;
+        .map_err(|e| into_py_err(e, py))?;
 
     let out = PyDict::new(py);
     out.set_item("job_id", report.job_id)?;
@@ -183,7 +261,7 @@ fn inspect_sqlite(
                 ))
             })
         })
-        .map_err(|e| PyRuntimeError::new_err(format!("{e}")))?;
+        .map_err(|e| into_py_err(e, py))?;
 
     let plan = resolve_column_matches(
         &src_schema,
@@ -192,7 +270,7 @@ fn inspect_sqlite(
         0.90,
         &std::collections::BTreeMap::new(),
     )
-    .map_err(|e| PyRuntimeError::new_err(format!("{e}")))?;
+    .map_err(|e| into_py_err(e, py))?;
 
     let out = PyDict::new(py);
     let matched_list: Vec<(String, String, String, f64)> = plan
@@ -405,7 +483,7 @@ fn compare_sqlite_tables(
             );
             Ok((report, sample_diffs))
         })
-        .map_err(|e| PyRuntimeError::new_err(format!("{e}")))?;
+        .map_err(|e| into_py_err(e, py))?;
 
     let py_diffs = PyList::empty(py);
     for d in sample_diffs {
@@ -513,7 +591,7 @@ fn transfer_sqlite_to_sqlite(
                     .await
             })
         })
-        .map_err(|e| PyRuntimeError::new_err(format!("{e}")))?;
+        .map_err(|e| into_py_err(e, py))?;
 
     let out = PyDict::new(py);
     out.set_item("job_id", report.job_id)?;
@@ -1059,7 +1137,7 @@ fn transfer(
                 CancellationToken::new(),
             ))
         })
-        .map_err(|e| PyRuntimeError::new_err(format!("{e}")))?;
+        .map_err(|e| into_py_err(e, py))?;
 
     let out = PyDict::new(py);
     out.set_item("job_id", report.job_id)?;
@@ -1087,5 +1165,7 @@ fn dataslip(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ndjson, m)?)?;
     m.add_function(wrap_pyfunction!(postgres, m)?)?;
     m.add_function(wrap_pyfunction!(transfer, m)?)?;
+    m.add_class::<DataslipPyError>()?;
+    m.add("DataslipError", m.getattr("DataslipPyError")?)?;
     Ok(())
 }

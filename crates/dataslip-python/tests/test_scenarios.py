@@ -259,19 +259,28 @@ class TestDataslipScenarios(unittest.TestCase):
 
     def test_error_handling_scenarios(self) -> None:
         out = os.path.join(self.tmp, "err.parquet")
-        # Missing source file
-        with self.assertRaises(RuntimeError):
+        # Missing source file -> DataslipError (io, exit_code 1, not retryable)
+        with self.assertRaises(dataslip.DataslipError) as ctx:
             dataslip.transfer(os.path.join(self.tmp, "missing.csv"), out)
-        # Missing SQLite table
-        with self.assertRaises(RuntimeError):
+        self.assertEqual(ctx.exception.exit_code, 1)
+        self.assertFalse(ctx.exception.retryable)
+        self.assertEqual(ctx.exception.kind, "io")
+        # Missing SQLite table -> DataslipError (schema_mismatch, exit_code 2)
+        with self.assertRaises(dataslip.DataslipError) as ctx:
             dataslip.transfer(SqliteEndpoint(self.src_db, "no_such_table").to_dict(), out)
-        # Missing env var for Postgres
+        self.assertEqual(ctx.exception.exit_code, 2)
+        self.assertFalse(ctx.exception.retryable)
+        self.assertEqual(ctx.exception.kind, "schema_mismatch")
+        # Missing env var for Postgres -> DataslipError (config_invalid, exit_code 2)
         os.environ.pop("DATASLIP_TEST_MISSING_ENV", None)
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(dataslip.DataslipError) as ctx:
             dataslip.transfer(
                 PostgresEndpoint("DATASLIP_TEST_MISSING_ENV", "public.orders").to_dict(),
                 out,
             )
+        self.assertEqual(ctx.exception.exit_code, 2)
+        self.assertFalse(ctx.exception.retryable)
+        self.assertEqual(ctx.exception.kind, "config_invalid")
         # Invalid mode
         with self.assertRaises(ValueError):
             dataslip.transfer(SqliteEndpoint(self.src_db, "orders").to_dict(), out, mode="bogus")
@@ -379,12 +388,15 @@ class TestDataslipScenarios(unittest.TestCase):
             writer = csv.writer(f)
             writer.writerow(["order_id"])
             writer.writerow(["not_a_number"])
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(dataslip.DataslipError) as ctx:
             TransferConfig(
                 source=CsvEndpoint(bad_csv),
                 target=SqliteEndpoint(os.path.join(self.tmp, "bad.db"), "t"),
                 cast={"order_id": "int64"},
             ).run()
+        self.assertEqual(ctx.exception.exit_code, 2)
+        self.assertFalse(ctx.exception.retryable)
+        self.assertEqual(ctx.exception.kind, "schema_mismatch")
 
 
 if __name__ == "__main__":
