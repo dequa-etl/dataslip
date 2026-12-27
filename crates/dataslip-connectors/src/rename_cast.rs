@@ -146,6 +146,11 @@ fn cast_arrow_array(
                         } else if let Ok(v) = t.parse::<i64>() {
                             b.append_value(v);
                         } else if let Ok(f) = t.parse::<f64>() {
+                            if !f.is_finite() {
+                                return Err(DataslipError::SchemaMismatch(format!(
+                                    "cannot cast column '{col_name}' non-finite value '{t}' to Int64"
+                                )));
+                            }
                             b.append_value(f as i64);
                         } else {
                             return Err(DataslipError::SchemaMismatch(format!(
@@ -169,6 +174,11 @@ fn cast_arrow_array(
                         } else if let Ok(v) = t.parse::<i32>() {
                             b.append_value(v);
                         } else if let Ok(f) = t.parse::<f64>() {
+                            if !f.is_finite() {
+                                return Err(DataslipError::SchemaMismatch(format!(
+                                    "cannot cast column '{col_name}' non-finite value '{t}' to Int32"
+                                )));
+                            }
                             b.append_value(f as i32);
                         } else {
                             return Err(DataslipError::SchemaMismatch(format!(

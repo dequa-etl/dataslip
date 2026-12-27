@@ -676,7 +676,13 @@ impl TransferEngine {
                 .await;
             return Err(err);
         }
-        finalize_res?;
+        if let Err(e) = finalize_res {
+            let _ = self
+                .checkpoints
+                .update_job_status(&job_id, JobStatus::Failed)
+                .await;
+            return Err(e);
+        }
 
         self.checkpoints
             .update_job_status(&job_id, JobStatus::Committed)
@@ -907,6 +913,16 @@ impl TransferEngine {
             if succeeded_ids.contains(&partition.id) {
                 continue;
             }
+            if cancel.is_cancelled() {
+                let _ = sink
+                    .finalize_target(&target_ctx, JobOutcome::Cancelled)
+                    .await;
+                let _ = self
+                    .checkpoints
+                    .update_job_status(resume_job_id, JobStatus::Failed)
+                    .await;
+                return Err(DataslipError::Io("transfer cancelled".into()));
+            }
             let r_init = budget.acquire_reader(1).await?;
             let w_init = budget.acquire_writer(1).await?;
             let mut src_stream = match source
@@ -944,6 +960,12 @@ impl TransferEngine {
                         .checkpoints
                         .update_job_status(resume_job_id, JobStatus::Failed)
                         .await;
+                    let outcome = if cancel.is_cancelled() {
+                        JobOutcome::Cancelled
+                    } else {
+                        JobOutcome::Failed
+                    };
+                    let _ = sink.finalize_target(&target_ctx, outcome).await;
                     return Err(e);
                 }
             };
@@ -1016,6 +1038,12 @@ impl TransferEngine {
                         .checkpoints
                         .update_job_status(resume_job_id, JobStatus::Failed)
                         .await;
+                    let outcome = if cancel.is_cancelled() {
+                        JobOutcome::Cancelled
+                    } else {
+                        JobOutcome::Failed
+                    };
+                    let _ = sink.finalize_target(&target_ctx, outcome).await;
                     return Err(e);
                 }
             };

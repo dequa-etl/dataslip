@@ -54,6 +54,31 @@ fn parse_ssl_mode(uri: &str) -> SslMode {
     SslMode::Prefer
 }
 
+fn classify_pg_connect_error(err_msg: &str, prefix: &str) -> DataslipError {
+    let lower = err_msg.to_ascii_lowercase();
+    let formatted = format!("{prefix}: {err_msg}");
+    if lower.contains("invalid connection string")
+        || lower.contains("unexpected eof")
+        || lower.contains("invalid configuration")
+        || lower.contains("invalid percent")
+        || lower.contains("invalid port")
+        || lower.contains("missing host")
+    {
+        DataslipError::ConfigInvalid(formatted)
+    } else if lower.contains("password authentication failed")
+        || lower.contains("authentication failed")
+        || lower.contains("sasl")
+        || lower.contains("auth")
+        || lower.contains("no pg_hba.conf entry")
+        || lower.contains("permission denied")
+        || lower.contains("role ") && lower.contains("does not exist")
+    {
+        DataslipError::AuthFailed(formatted)
+    } else {
+        DataslipError::TransientNetwork(formatted)
+    }
+}
+
 fn build_rustls_connector() -> Result<MakeRustlsConnect, DataslipError> {
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -149,7 +174,9 @@ impl PostgresConnector {
                         self.connect_timeout.as_millis()
                     ))
                 })?
-                .map_err(|e| DataslipError::AuthFailed(format!("postgres connect failed: {e}")))?;
+                .map_err(|e| {
+                    classify_pg_connect_error(&e.to_string(), "postgres connect failed")
+                })?;
         tokio::spawn(async move {
             let _ = connection.await;
         });
@@ -168,7 +195,7 @@ impl PostgresConnector {
                     ))
                 })?
                 .map_err(|e| {
-                    DataslipError::AuthFailed(format!("postgres TLS connect failed: {e}"))
+                    classify_pg_connect_error(&e.to_string(), "postgres TLS connect failed")
                 })?;
         tokio::spawn(async move {
             let _ = connection.await;

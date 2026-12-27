@@ -76,7 +76,7 @@ impl ParquetConnector {
                 durable_time_travel: false,
                 persistent_staging: false,
                 transactions: TransactionLevel::None,
-                supported_write_modes: vec![WriteMode::Append, WriteMode::TruncateLoad],
+                supported_write_modes: vec![WriteMode::TruncateLoad],
                 supported_schema_policies: vec![
                     SchemaEvolutionPolicy::Strict,
                     SchemaEvolutionPolicy::IgnoreExtraSource,
