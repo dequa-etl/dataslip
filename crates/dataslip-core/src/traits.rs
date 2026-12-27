@@ -266,6 +266,30 @@ pub trait SinkConnector: Connector {
         ctx: &TargetContext,
         outcome: JobOutcome,
     ) -> Result<(), DataslipError>;
+
+    /// Whether this sink writes untyped text/JSON files (e.g. CSV, NDJSON) where
+    /// `describe_table` reports inferred `Utf8` rather than a rigid persisted schema.
+    /// When `true`, `TruncateLoad` skips target schema validation and `Append`
+    /// validates column names without rejecting `source -> Utf8` conversions.
+    fn is_untyped_file_sink(&self) -> bool {
+        false
+    }
+
+    /// Whether `TruncateLoad` completely replaces the target file/schema (e.g.
+    /// Parquet, CSV, NDJSON) rather than truncating rows inside a fixed DB table.
+    fn replaces_schema_on_truncate(&self) -> bool {
+        self.is_untyped_file_sink()
+    }
+
+    /// Whether `source` can be written losslessly into an existing target column
+    /// of type `target` (e.g. `Float32 -> Float64` or `Int32 -> Int64` on SQLite).
+    fn types_compatible(
+        &self,
+        source: &crate::schema::CanonicalType,
+        target: &crate::schema::CanonicalType,
+    ) -> bool {
+        source == target
+    }
 }
 
 #[cfg(test)]

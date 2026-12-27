@@ -142,14 +142,31 @@ impl SourceConnector for ParquetConnector {
         let path = self.path.clone();
         let batch_rows = req.batch_target_rows.max(1);
         let row_limit = req.row_limit;
+        let projected_cols = req.columns.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
 
         tokio::task::spawn_blocking(move || {
             let res = (|| -> Result<(), DataslipError> {
                 let file = File::open(&path).map_err(|e| DataslipError::Io(e.to_string()))?;
-                let reader = ParquetRecordBatchReaderBuilder::try_new(file)
+                let mut builder = ParquetRecordBatchReaderBuilder::try_new(file)
                     .map_err(|e| DataslipError::Io(e.to_string()))?
-                    .with_batch_size(batch_rows)
+                    .with_batch_size(batch_rows);
+                if !projected_cols.is_empty() {
+                    let schema = builder.schema().clone();
+                    let mut indices = Vec::with_capacity(projected_cols.len());
+                    for col in &projected_cols {
+                        let idx = schema.index_of(col).map_err(|_| {
+                            DataslipError::SchemaMismatch(format!(
+                                "requested column '{col}' does not exist in parquet file"
+                            ))
+                        })?;
+                        indices.push(idx);
+                    }
+                    let mask =
+                        parquet::arrow::ProjectionMask::roots(builder.parquet_schema(), indices);
+                    builder = builder.with_projection(mask);
+                }
+                let reader = builder
                     .build()
                     .map_err(|e| DataslipError::Io(e.to_string()))?;
 
@@ -274,5 +291,9 @@ impl SinkConnector for ParquetConnector {
         _outcome: JobOutcome,
     ) -> Result<(), DataslipError> {
         Ok(())
+    }
+
+    fn replaces_schema_on_truncate(&self) -> bool {
+        true
     }
 }

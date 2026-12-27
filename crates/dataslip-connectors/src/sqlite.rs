@@ -198,10 +198,52 @@ fn arrow_value_to_sqlite(col: &dyn Array, row: usize) -> Result<Value, DataslipE
         return Ok(Value::Null);
     }
     match col.data_type() {
+        DataType::Int8 => Ok(Value::Integer(
+            col.as_any()
+                .downcast_ref::<arrow_array::Int8Array>()
+                .unwrap()
+                .value(row) as i64,
+        )),
+        DataType::Int16 => Ok(Value::Integer(
+            col.as_any()
+                .downcast_ref::<arrow_array::Int16Array>()
+                .unwrap()
+                .value(row) as i64,
+        )),
+        DataType::Int32 => Ok(Value::Integer(
+            col.as_any()
+                .downcast_ref::<arrow_array::Int32Array>()
+                .unwrap()
+                .value(row) as i64,
+        )),
         DataType::Int64 => {
             let a = col.as_any().downcast_ref::<Int64Array>().unwrap();
             Ok(Value::Integer(a.value(row)))
         }
+        DataType::UInt8 => Ok(Value::Integer(
+            col.as_any()
+                .downcast_ref::<arrow_array::UInt8Array>()
+                .unwrap()
+                .value(row) as i64,
+        )),
+        DataType::UInt16 => Ok(Value::Integer(
+            col.as_any()
+                .downcast_ref::<arrow_array::UInt16Array>()
+                .unwrap()
+                .value(row) as i64,
+        )),
+        DataType::UInt32 => Ok(Value::Integer(
+            col.as_any()
+                .downcast_ref::<arrow_array::UInt32Array>()
+                .unwrap()
+                .value(row) as i64,
+        )),
+        DataType::Float32 => Ok(Value::Real(
+            col.as_any()
+                .downcast_ref::<arrow_array::Float32Array>()
+                .unwrap()
+                .value(row) as f64,
+        )),
         DataType::Float64 => {
             let a = col.as_any().downcast_ref::<Float64Array>().unwrap();
             Ok(Value::Real(a.value(row)))
@@ -214,9 +256,30 @@ fn arrow_value_to_sqlite(col: &dyn Array, row: usize) -> Result<Value, DataslipE
             let a = col.as_any().downcast_ref::<StringArray>().unwrap();
             Ok(Value::Text(a.value(row).to_string()))
         }
+        DataType::LargeUtf8 => Ok(Value::Text(
+            col.as_any()
+                .downcast_ref::<arrow_array::LargeStringArray>()
+                .unwrap()
+                .value(row)
+                .to_string(),
+        )),
         DataType::Binary => {
             let a = col.as_any().downcast_ref::<BinaryArray>().unwrap();
             Ok(Value::Blob(a.value(row).to_vec()))
+        }
+        DataType::LargeBinary => Ok(Value::Blob(
+            col.as_any()
+                .downcast_ref::<arrow_array::LargeBinaryArray>()
+                .unwrap()
+                .value(row)
+                .to_vec(),
+        )),
+        DataType::Dictionary(_, _)
+        | DataType::Date32
+        | DataType::Date64
+        | DataType::Timestamp(_, _)
+        | DataType::Decimal128(_, _) => {
+            Ok(Value::Text(crate::csv_file::format_arrow_cell(col, row)?))
         }
         other => Err(DataslipError::SchemaMismatch(format!(
             "unsupported Arrow type for SQLite write: {other:?}"
@@ -1006,5 +1069,34 @@ impl SinkConnector for SqliteConnector {
             }
         }
         Ok(())
+    }
+
+    fn types_compatible(&self, source: &CanonicalType, target: &CanonicalType) -> bool {
+        if source == target {
+            return true;
+        }
+        matches!(
+            (source, target),
+            (
+                CanonicalType::Int8
+                    | CanonicalType::Int16
+                    | CanonicalType::Int32
+                    | CanonicalType::UInt8
+                    | CanonicalType::UInt16
+                    | CanonicalType::UInt32
+                    | CanonicalType::Boolean,
+                CanonicalType::Int64,
+            ) | (CanonicalType::Float32, CanonicalType::Float64)
+                | (
+                    CanonicalType::LargeUtf8
+                        | CanonicalType::Date32
+                        | CanonicalType::TimestampMicrosUtc
+                        | CanonicalType::TimestampNanosUtc
+                        | CanonicalType::Decimal128(_, _)
+                        | CanonicalType::Json,
+                    CanonicalType::Utf8,
+                )
+                | (CanonicalType::LargeBinary, CanonicalType::Binary)
+        )
     }
 }

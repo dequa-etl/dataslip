@@ -1,7 +1,7 @@
 # Unified Rust Data-Plane SDK — Design Document
 
 **Date:** 2026-12-25  
-**Status:** Revised after Goldfish Re-Review (all Blockers & Majors addressed; pending user approval)  
+**Status:** Revised after Goldfish Re-Review (all Blockers & Majors addressed; Phase 1 implemented locally; see PRODUCTION_CHECKLIST.md for remaining staging/ops gates)  
 **Project:** `dataslip` (standalone Rust data movement & comparison SDK)  
 **Reference Context:** Standalone, embeddable SDK with no dependency on any specific application. One planned downstream consumer is `Dequa-ETL-Tool` (an external ETL web application with a FastAPI backend that currently runs Python/SQLAlchemy/pandas row reconciliation in `hash_recon.py`).
 

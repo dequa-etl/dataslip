@@ -1,0 +1,63 @@
+# Production Docker Compose template for `dataslip`.
+#
+# Usage (from repository root or with absolute paths):
+#   DATASLIP_IMAGE=ghcr.io/<OWNER>/dataslip:0.1.0@sha256:<DIGEST> \
+#   JOB_CONFIG=/abs/path/to/job.yaml \
+#   docker compose -f deploy/docker-compose.prod.yml up --abort-on-container-exit
+#
+# NOTE:
+# - Pin DATASLIP_IMAGE to an immutable release tag or @sha256 digest (never :latest).
+# - Supply database/cloud credentials via environment variables matching `uri_env`
+#   in your job YAML (do NOT commit secrets into this file or job YAML).
+# - The `dataslip_state` named volume uses the local POSIX filesystem driver.
+#   Do NOT replace it with NFS, SMB, or EFS (SQLite WAL requires POSIX byte-range locks).
+
+services:
+  dataslip:
+    image: ${DATASLIP_IMAGE:-ghcr.io/OWNER/dataslip:0.1.0}
+    container_name: dataslip-job
+    # Matches non-root user created in Dockerfile (uid=10001, gid=10001)
+    user: "10001:10001"
+    # Batch CLI: let your orchestrator/scheduler own retries & exit-code alerting.
+    restart: "no"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    # Allow graceful cancellation on SIGTERM before SIGKILL.
+    stop_grace_period: 30s
+    # Explicit container memory ceiling. Keep --max-arrow-memory-mb <= 50% of mem_limit
+    # to leave headroom for OS, TLS/driver, Parquet compression, and SQLite WAL buffers.
+    mem_limit: ${DATASLIP_MEM_LIMIT:-2g}
+    memswap_limit: ${DATASLIP_MEM_LIMIT:-2g}
+    command:
+      - transfer
+      - --config
+      - /config/job.yaml
+      - --max-arrow-memory-mb
+      - "${MAX_ARROW_MEMORY_MB:-1024}"
+    environment:
+      # Pass only secret env vars referenced by `uri_env` in your job YAML.
+      # Example:
+      # SOURCE_DB_URI: ${SOURCE_DB_URI:?set SOURCE_DB_URI in target env}
+      # TARGET_DB_URI: ${TARGET_DB_URI:?set TARGET_DB_URI in target env}
+      RUST_BACKTRACE: "0"
+    volumes:
+      # Dedicated local/POSIX persistent volume for SQLite WAL checkpoint DB.
+      - dataslip_state:/data
+      # Mount job config read-only.
+      - ${JOB_CONFIG:-./job.yaml}:/config/job.yaml:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+        labels: "dataslip.service,dataslip.env"
+    labels:
+      dataslip.service: "dataslip"
+      dataslip.env: "${DATASLIP_ENV:-production}"
+
+volumes:
+  dataslip_state:
+    # MUST be a local/POSIX block filesystem (ext4/xfs/EBS gp3/RWO PVC).
+    # Avoid NFS/SMB/EFS for SQLite WAL checkpoint files.
+    driver: local

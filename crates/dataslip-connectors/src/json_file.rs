@@ -312,11 +312,10 @@ impl SinkConnector for NdjsonConnector {
                                 .downcast_ref::<StringArray>()
                                 .unwrap()
                                 .value(r)),
-                            other => {
-                                return Err(DataslipError::SchemaMismatch(format!(
-                                    "unsupported Arrow type for NDJSON write: {other:?}"
-                                )))
-                            }
+                            _ => serde_json::Value::String(crate::csv_file::format_arrow_cell(
+                                col.as_ref(),
+                                r,
+                            )?),
                         }
                     };
                     map.insert(name, val);
@@ -345,5 +344,9 @@ impl SinkConnector for NdjsonConnector {
         _outcome: JobOutcome,
     ) -> Result<(), DataslipError> {
         Ok(())
+    }
+
+    fn is_untyped_file_sink(&self) -> bool {
+        true
     }
 }

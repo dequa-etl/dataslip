@@ -155,12 +155,66 @@ See [PRODUCTION_CHECKLIST.md](PRODUCTION_CHECKLIST.md) for full release gates.
 
 ---
 
+## ETL Process Guide (Python SDK & CLI)
+
+`dataslip` supports every combination of **`sqlite`**, **`parquet`**, **`csv`**, **`ndjson` (`json`)**, and **`postgres`** as source → target in a single bounded-memory streaming pass.
+
+| ETL Process | How to Configure (Python) | Behavior |
+|---|---|---|
+| **Full Load / Overwrite** | `mode="truncate_load"` *(default)* | Replaces target file/rows. File sinks (`parquet`, `csv`, `ndjson`) also allow schema changes on overwrite. |
+| **Append** | `mode="append"` | Appends rows to existing target table or file (untyped sinks serialize arbitrary Arrow types to text/JSON). |
+| **Upsert / Merge** | `mode="upsert"` / `mode="merge"` | Idempotent primary-key updates on DB sinks (`sqlite`, `postgres`) with checkpoint resume support. |
+| **Atomic Staging Swap** | `mode="staging_swap"` | Loads `_dataslip_stage_*` table, verifies, and swaps atomically (rejects tables with FKs/triggers unless `--allow-partial-ddl`). |
+| **Incremental Sync** | CLI YAML `incremental:` | Composite watermark predicates + temporal `lookback_seconds` + post-finalize checkpoint commit. |
+| **Column Projection** | `include_columns=("col1", "col2")` | Pushes projection down via Parquet `ProjectionMask` (reads only requested columns from disk — **15×–30× faster** on wide files). |
+| **Column Rename** | `rename={"old_col": "new_col"}` | Renames columns in schema and streaming Arrow batches (zero-copy for untouched columns). |
+| **Datatype Cast** | `cast={"col": "int64" \| "int32" \| "float64" \| "float32" \| "utf8" \| "bool"}` | Casts from numeric, string, bool, or `Dictionary` columns (empty string → `NULL`; invalid values fail loudly). |
+| **Auto Memory & Batch Tuning** | `auto=True` *(default)*, `max_arrow_memory_mb=512` | Automatically halves `batch_rows` and retries if a wide table triggers an `oversized batch` error under the memory cap. |
+| **Live Progress Spinner** | `show_progress=True` *(default)* | Prints elapsed time and live output file bytes written to `stderr` in interactive terminals. |
+| **Schema Drift & Compare** | `compare_sqlite_tables(...)` / `dataslip compare --fail-on-drift` | Tier 1 O(1)-memory fingerprint short-circuit + Tier 3 sorted merge-join diff (detects date format, value, and `NULL` changes). |
+| **Schema Auto-Match** | `inspect_sqlite(..., auto_match="normalized")` | Matches columns across DBs using `exact`, `normalized`, `synonyms`, or `fuzzy`. |
+| **Dry Run & Row Limit** | `dry_run=True` / `limit=100000` | Validates config without writing output, or processes only the first `N` rows for sampling/testing. |
+| **Type Compatibility (SQLite)** | Automatic on `SqliteConnector` | Allows lossless widening into SQLite storage classes (`Float32 → Float64`, `Int8/16/32/UInt8/16/32/Boolean → Int64`, dates/timestamps/decimals/`LargeUtf8` → `Utf8`). |
+
+### Complete Python ETL Example
+```python
+from dataslip import ParquetEndpoint, SqliteEndpoint, TransferConfig
+
+report = TransferConfig(
+    source=ParquetEndpoint(
+        "./out/sample_1m.parquet",
+        include_columns=("customer_ID", "S_2", "P_2", "B_1", "B_2", "D_43"),
+    ),
+    target=SqliteEndpoint("./out/clean.db", "accounts"),
+    rename={"customer_ID": "account_id", "S_2": "statement_date"},
+    cast={"P_2": "float64", "B_1": "float32", "B_2": "utf8", "D_43": "float64"},
+    mode="truncate_load",
+    checkpoint="./dataslip_state.db",
+    auto=True,
+    show_progress=True,
+).run()
+print(report)
+```
+
+Run the end-to-end ETL validation script against `out/sample_1m.parquet`:
+```powershell
+python validate_etl_scenarios.py                  # fast 100K run
+python validate_etl_scenarios.py --limit 1000000  # full 1M run
+```
+
+---
+
 ## Measured Benchmark (Windows x64, `--release`)
 
 | Workload | Rows | Elapsed | Throughput | Peak Arrow Memory |
 |---|---:|---:|---:|---:|
 | `SQLite -> Parquet (zstd)`, batch=10,000 | 100,000 | `0.039s` | `2,542,142 rows/s` (`106.8 MB/s`) | `1.76 MB` |
 | `Parquet (6.63 GB, 190 cols) -> Parquet (zstd)`, cap=`512 MB` | 11,363,762 | `136.5s` | `83,253 rows/s` (`175.9 MB/s` Arrow) | `350.4 MB` |
+| `Parquet (6.48 GB, 190 cols) -> CSV (19.86 GB)`, cap=`512 MB` | 11,363,762 | `405.8s` | `28,003 rows/s` (`50.1 MB/s` CSV) | `372.3 MB` |
+| `Parquet (1M, 190 cols) -> CSV (1.7 GB)` | 1,000,000 | `36.9s`–`43.0s` | `~25,000 rows/s` | `< 512 MB` |
+| `Parquet (1M, 190 cols) -> NDJSON (3.4 GB)` | 1,000,000 | `83.7s`–`91.8s` | `~11,400 rows/s` | `< 512 MB` |
+| `Parquet (1M, 6 cols projected + rename) -> CSV` | 1,000,000 | `2.40s` | `416,667 rows/s` | `< 512 MB` |
+| `Parquet (1M, 6 cols projected + cast) -> SQLite` | 1,000,000 | `11.30s` | `88,496 rows/s` | `< 512 MB` |
 
 Reproduce:
 ```bash

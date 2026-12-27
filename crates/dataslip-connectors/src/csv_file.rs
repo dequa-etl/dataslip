@@ -5,8 +5,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use arrow_array::builder::StringBuilder;
-use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray};
-use arrow_schema::{DataType, Field, Schema};
+use arrow_array::{
+    Array, BinaryArray, BooleanArray, Date32Array, Date64Array, Decimal128Array, DictionaryArray,
+    FixedSizeBinaryArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
+    Int8Array, LargeBinaryArray, LargeStringArray, RecordBatch, StringArray,
+    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    TimestampSecondArray, UInt16Array, UInt32Array, UInt64Array, UInt8Array,
+};
+use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use async_trait::async_trait;
 use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
@@ -71,6 +77,239 @@ impl CsvConnector {
             },
         }
     }
+}
+
+fn format_dict_value(col: &dyn Array, row: usize) -> Result<String, DataslipError> {
+    macro_rules! unwrap_dict {
+        ($key_ty:ty) => {{
+            let dict = col
+                .as_any()
+                .downcast_ref::<DictionaryArray<$key_ty>>()
+                .unwrap();
+            let key_idx = dict.keys().value(row) as usize;
+            format_arrow_cell(dict.values().as_ref(), key_idx)
+        }};
+    }
+    if let DataType::Dictionary(k, _) = col.data_type() {
+        return match k.as_ref() {
+            DataType::Int8 => unwrap_dict!(arrow_array::types::Int8Type),
+            DataType::Int16 => unwrap_dict!(arrow_array::types::Int16Type),
+            DataType::Int32 => unwrap_dict!(arrow_array::types::Int32Type),
+            DataType::Int64 => unwrap_dict!(arrow_array::types::Int64Type),
+            DataType::UInt8 => unwrap_dict!(arrow_array::types::UInt8Type),
+            DataType::UInt16 => unwrap_dict!(arrow_array::types::UInt16Type),
+            DataType::UInt32 => unwrap_dict!(arrow_array::types::UInt32Type),
+            DataType::UInt64 => unwrap_dict!(arrow_array::types::UInt64Type),
+            other => Err(DataslipError::SchemaMismatch(format!(
+                "unsupported Dictionary key type for CSV write: {other:?}"
+            ))),
+        };
+    }
+    Err(DataslipError::SchemaMismatch(format!(
+        "expected Dictionary array, got {:?}",
+        col.data_type()
+    )))
+}
+
+pub(crate) fn format_arrow_cell(col: &dyn Array, row: usize) -> Result<String, DataslipError> {
+    if col.is_null(row) {
+        return Ok(String::new());
+    }
+    let cell = match col.data_type() {
+        DataType::Int8 => col
+            .as_any()
+            .downcast_ref::<Int8Array>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::Int16 => col
+            .as_any()
+            .downcast_ref::<Int16Array>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::Int32 => col
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::Int64 => col
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::UInt8 => col
+            .as_any()
+            .downcast_ref::<UInt8Array>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::UInt16 => col
+            .as_any()
+            .downcast_ref::<UInt16Array>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::UInt32 => col
+            .as_any()
+            .downcast_ref::<UInt32Array>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::UInt64 => col
+            .as_any()
+            .downcast_ref::<UInt64Array>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::Float32 => col
+            .as_any()
+            .downcast_ref::<Float32Array>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::Float64 => col
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::Boolean => col
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::Utf8 => col
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::LargeUtf8 => col
+            .as_any()
+            .downcast_ref::<LargeStringArray>()
+            .unwrap()
+            .value(row)
+            .to_string(),
+        DataType::Date32 => {
+            let days = col
+                .as_any()
+                .downcast_ref::<Date32Array>()
+                .unwrap()
+                .value(row);
+            chrono::NaiveDate::from_num_days_from_ce_opt(days + 719_163)
+                .map(|d| d.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| days.to_string())
+        }
+        DataType::Date64 => {
+            let ms = col
+                .as_any()
+                .downcast_ref::<Date64Array>()
+                .unwrap()
+                .value(row);
+            chrono::DateTime::from_timestamp_millis(ms)
+                .map(|dt| dt.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| ms.to_string())
+        }
+        DataType::Timestamp(TimeUnit::Second, _) => {
+            let v = col
+                .as_any()
+                .downcast_ref::<TimestampSecondArray>()
+                .unwrap()
+                .value(row);
+            chrono::DateTime::from_timestamp(v, 0)
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_else(|| v.to_string())
+        }
+        DataType::Timestamp(TimeUnit::Millisecond, _) => {
+            let v = col
+                .as_any()
+                .downcast_ref::<TimestampMillisecondArray>()
+                .unwrap()
+                .value(row);
+            chrono::DateTime::from_timestamp_millis(v)
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_else(|| v.to_string())
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, _) => {
+            let v = col
+                .as_any()
+                .downcast_ref::<TimestampMicrosecondArray>()
+                .unwrap()
+                .value(row);
+            chrono::DateTime::from_timestamp_micros(v)
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_else(|| v.to_string())
+        }
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => {
+            let v = col
+                .as_any()
+                .downcast_ref::<TimestampNanosecondArray>()
+                .unwrap()
+                .value(row);
+            chrono::DateTime::from_timestamp_nanos(v).to_rfc3339()
+        }
+        DataType::Decimal128(_, scale) => {
+            let a = col.as_any().downcast_ref::<Decimal128Array>().unwrap();
+            let v = a.value(row);
+            if *scale <= 0 {
+                v.to_string()
+            } else {
+                let s = v.abs().to_string();
+                let sc = *scale as usize;
+                let sign = if v < 0 { "-" } else { "" };
+                if s.len() <= sc {
+                    format!("{sign}0.{}{s}", "0".repeat(sc - s.len()))
+                } else {
+                    let (int_part, frac_part) = s.split_at(s.len() - sc);
+                    format!("{sign}{int_part}.{frac_part}")
+                }
+            }
+        }
+        DataType::Binary => {
+            let b = col
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .unwrap()
+                .value(row);
+            format!(
+                "0x{}",
+                b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+            )
+        }
+        DataType::LargeBinary => {
+            let b = col
+                .as_any()
+                .downcast_ref::<LargeBinaryArray>()
+                .unwrap()
+                .value(row);
+            format!(
+                "0x{}",
+                b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+            )
+        }
+        DataType::FixedSizeBinary(_) => {
+            let b = col
+                .as_any()
+                .downcast_ref::<FixedSizeBinaryArray>()
+                .unwrap()
+                .value(row);
+            format!(
+                "0x{}",
+                b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+            )
+        }
+        DataType::Dictionary(_, _) => format_dict_value(col, row)?,
+        other => {
+            return Err(DataslipError::SchemaMismatch(format!(
+                "unsupported Arrow type for CSV write: {other:?}"
+            )))
+        }
+    };
+    Ok(cell)
 }
 
 #[async_trait]
@@ -339,42 +578,7 @@ impl SinkConnector for CsvConnector {
                 row_buf.clear();
                 for c in 0..batch.num_columns() {
                     let col = batch.column(c);
-                    if col.is_null(r) {
-                        row_buf.push(String::new());
-                        continue;
-                    }
-                    let cell = match col.data_type() {
-                        DataType::Int64 => col
-                            .as_any()
-                            .downcast_ref::<Int64Array>()
-                            .unwrap()
-                            .value(r)
-                            .to_string(),
-                        DataType::Float64 => col
-                            .as_any()
-                            .downcast_ref::<Float64Array>()
-                            .unwrap()
-                            .value(r)
-                            .to_string(),
-                        DataType::Boolean => col
-                            .as_any()
-                            .downcast_ref::<BooleanArray>()
-                            .unwrap()
-                            .value(r)
-                            .to_string(),
-                        DataType::Utf8 => col
-                            .as_any()
-                            .downcast_ref::<StringArray>()
-                            .unwrap()
-                            .value(r)
-                            .to_string(),
-                        other => {
-                            return Err(DataslipError::SchemaMismatch(format!(
-                                "unsupported Arrow type for CSV write: {other:?}"
-                            )))
-                        }
-                    };
-                    row_buf.push(cell);
+                    row_buf.push(format_arrow_cell(col.as_ref(), r)?);
                 }
                 writer
                     .write_record(&row_buf)
@@ -402,5 +606,9 @@ impl SinkConnector for CsvConnector {
         _outcome: JobOutcome,
     ) -> Result<(), DataslipError> {
         Ok(())
+    }
+
+    fn is_untyped_file_sink(&self) -> bool {
+        true
     }
 }

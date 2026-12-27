@@ -544,9 +544,13 @@ dependencies = [
 name = "dataslip-python"
 version = "0.1.0"
 dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "async-trait",
  "dataslip-compare",
  "dataslip-connectors",
  "dataslip-core",
+ "futures",
  "pyo3",
  "rusqlite",
  "tokio",

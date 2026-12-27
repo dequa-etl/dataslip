@@ -1,7 +1,7 @@
 # Phase 2: Cross-Database Data Comparison Engine (`dcs-compare`) — Design Document
 
 **Date:** 2026-12-25  
-**Status:** Draft (pending user approval)  
+**Status:** Implemented (renamed from `dcs-compare` to `dataslip-compare`)  
 **Depends on:** Phase 1 (`dcs-core`, `dcs-connectors`, `dcs-cli`)  
 **Primary Consumer Example:** Drop-in replacement for `Dequa-ETL-Tool/backend/app/services/hash_recon.py`
 

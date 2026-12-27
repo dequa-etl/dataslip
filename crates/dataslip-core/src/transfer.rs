@@ -283,61 +283,71 @@ impl TransferEngine {
         let mut target_schema = resolve_transformed_schema(&projected_schema, &req.transforms)?;
 
         // Validate schema evolution against existing target table (when present and non-empty).
-        if let Ok(existing_tgt) = sink.describe_table(&req.target_table).await {
-            if !existing_tgt.columns.is_empty() {
-                for tc in &existing_tgt.columns {
-                    match target_schema.columns.iter().find(|sc| sc.name == tc.name) {
-                        None => {
-                            if req.schema_evolution == SchemaEvolutionPolicy::Strict {
+        // Untyped file sinks (CSV/NDJSON) rewrite headers/rows completely on TruncateLoad and
+        // serialize arbitrary Arrow types to text on Append, so skip rigid target type checks.
+        let untyped_sink = sink.is_untyped_file_sink();
+        let skip_target_schema_check =
+            sink.replaces_schema_on_truncate() && req.write_mode == WriteMode::TruncateLoad;
+        if !skip_target_schema_check {
+            if let Ok(existing_tgt) = sink.describe_table(&req.target_table).await {
+                if !existing_tgt.columns.is_empty() {
+                    for tc in &existing_tgt.columns {
+                        match target_schema.columns.iter().find(|sc| sc.name == tc.name) {
+                            None => {
+                                if req.schema_evolution == SchemaEvolutionPolicy::Strict {
+                                    return Err(DataslipError::SchemaMismatch(format!(
+                                        "target column '{}' missing in source under Strict policy",
+                                        tc.name
+                                    )));
+                                }
+                            }
+                            Some(sc)
+                                if !untyped_sink
+                                    && !sink.types_compatible(&sc.data_type, &tc.data_type) =>
+                            {
                                 return Err(DataslipError::SchemaMismatch(format!(
-                                    "target column '{}' missing in source under Strict policy",
-                                    tc.name
+                                    "column '{}' type mismatch: source={:?}, target={:?}",
+                                    sc.name, sc.data_type, tc.data_type
                                 )));
                             }
+                            Some(_) => {}
                         }
-                        Some(sc) if sc.data_type != tc.data_type => {
-                            return Err(DataslipError::SchemaMismatch(format!(
-                                "column '{}' type mismatch: source={:?}, target={:?}",
-                                sc.name, sc.data_type, tc.data_type
-                            )));
-                        }
-                        Some(_) => {}
                     }
-                }
-                match req.schema_evolution {
-                    SchemaEvolutionPolicy::Strict => {
-                        for sc in &target_schema.columns {
-                            if !existing_tgt.columns.iter().any(|tc| tc.name == sc.name) {
-                                return Err(DataslipError::SchemaMismatch(format!(
-                                    "source column '{}' missing in target under Strict policy",
-                                    sc.name
-                                )));
+                    match req.schema_evolution {
+                        SchemaEvolutionPolicy::Strict => {
+                            for sc in &target_schema.columns {
+                                if !existing_tgt.columns.iter().any(|tc| tc.name == sc.name) {
+                                    return Err(DataslipError::SchemaMismatch(format!(
+                                        "source column '{}' missing in target under Strict policy",
+                                        sc.name
+                                    )));
+                                }
                             }
                         }
-                    }
-                    SchemaEvolutionPolicy::IgnoreExtraSource => {
-                        let kept: Vec<String> = projected_columns
-                            .into_iter()
-                            .filter(|col| {
-                                let out_name = req
-                                    .transforms
-                                    .get(col)
-                                    .and_then(|spec| spec.target_name.as_deref())
-                                    .unwrap_or(col.as_str());
-                                existing_tgt.columns.iter().any(|tc| tc.name == out_name)
-                            })
-                            .collect();
-                        projected_columns = kept;
-                        projected_schema = crate::schema::CanonicalSchema {
-                            columns: full_schema
-                                .columns
-                                .iter()
-                                .filter(|c| projected_columns.iter().any(|p| p == &c.name))
-                                .cloned()
-                                .collect(),
-                        };
-                        target_schema =
-                            resolve_transformed_schema(&projected_schema, &req.transforms)?;
+                        SchemaEvolutionPolicy::IgnoreExtraSource => {
+                            let kept: Vec<String> = projected_columns
+                                .into_iter()
+                                .filter(|col| {
+                                    let out_name = req
+                                        .transforms
+                                        .get(col)
+                                        .and_then(|spec| spec.target_name.as_deref())
+                                        .unwrap_or(col.as_str());
+                                    existing_tgt.columns.iter().any(|tc| tc.name == out_name)
+                                })
+                                .collect();
+                            projected_columns = kept;
+                            projected_schema = crate::schema::CanonicalSchema {
+                                columns: full_schema
+                                    .columns
+                                    .iter()
+                                    .filter(|c| projected_columns.iter().any(|p| p == &c.name))
+                                    .cloned()
+                                    .collect(),
+                            };
+                            target_schema =
+                                resolve_transformed_schema(&projected_schema, &req.transforms)?;
+                        }
                     }
                 }
             }

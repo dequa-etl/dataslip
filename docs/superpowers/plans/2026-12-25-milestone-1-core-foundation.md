@@ -1,5 +1,7 @@
 # Milestone 1 — Core Foundation Implementation Plan
 
+> **Status: Completed / Historical Archive** — Milestone 1 was implemented and renamed from `dcs-*` to `dataslip-*` (`dataslip-core`, `dataslip-cli`). Unchecked boxes below are preserved as historical plan steps.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the foundational Rust Cargo workspace (`dcs-core` and `dcs-cli` skeleton) implementing canonical types, errors, secret redaction, connector/capability traits, bounded reader/writer memory accounting, composite watermark logic, and durable SQLite WAL checkpoint storage.

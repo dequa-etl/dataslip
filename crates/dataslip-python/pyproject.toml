@@ -6,7 +6,32 @@ build-backend = "maturin"
 name = "dataslip"
 version = "0.1.0"
 description = "Python bindings for dataslip (Rust data movement & comparison engine)"
+readme = "README.md"
+license = { text = "Apache-2.0" }
 requires-python = ">=3.9"
+keywords = ["etl", "arrow", "parquet", "sqlite", "postgres", "data-comparison", "rust"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Database",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/MohanRajV97/dataslip"
+
+[project.optional-dependencies]
+dev = ["mypy>=1.10", "pytest>=8.0"]
 
 [tool.maturin]
+python-source = "python"
+module-name = "dataslip.dataslip"
 features = ["pyo3/extension-module"]

@@ -311,6 +311,125 @@ class TestDataslipPythonSdk(unittest.TestCase):
                 self.assertTrue(c_res["short_circuited_tier1"])
                 self.assertEqual(c_res["matched_rows"], 10)
 
+    def test_universal_transfer_uri_shorthand_chain(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src_db = os.path.join(tmp, "src.db")
+            csv_path = os.path.join(tmp, "orders.csv")
+            ndjson_path = os.path.join(tmp, "orders.ndjson")
+            pq_path = os.path.join(tmp, "orders.parquet")
+
+            with contextlib.closing(sqlite3.connect(src_db)) as c:
+                c.execute(
+                    "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, amount REAL)"
+                )
+                c.executemany(
+                    "INSERT INTO orders VALUES (?, ?, ?)",
+                    [(i, f"cust-{i}", float(i) * 10.5) for i in range(1, 13)],
+                )
+                c.commit()
+
+            # sqlite:// shorthand -> csv
+            r1 = dataslip.transfer(f"sqlite:///{src_db}#orders", csv_path, mode="truncate_load")
+            self.assertEqual(r1["rows_written"], 12)
+            self.assertEqual(r1["status"], "Succeeded")
+            self.assertTrue(os.path.exists(csv_path))
+
+            # csv -> ndjson (auto-detected by extension)
+            r2 = dataslip.transfer(csv_path, ndjson_path)
+            self.assertEqual(r2["rows_written"], 12)
+            self.assertTrue(os.path.exists(ndjson_path))
+
+            # ndjson -> parquet with query-param compression
+            r3 = dataslip.transfer(ndjson_path, f"{pq_path}?compression=snappy", limit=5)
+            self.assertEqual(r3["rows_written"], 5)
+            self.assertTrue(os.path.exists(pq_path))
+
+    def test_universal_transfer_helpers_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src_db = os.path.join(tmp, "src.db")
+            tgt_db = os.path.join(tmp, "tgt.db")
+            pq_path = os.path.join(tmp, "subset.parquet")
+
+            with contextlib.closing(sqlite3.connect(src_db)) as c:
+                c.execute(
+                    "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, amount REAL)"
+                )
+                c.executemany(
+                    "INSERT INTO orders VALUES (?, ?, ?)",
+                    [(i, f"cust-{i}", float(i) * 3.0) for i in range(1, 9)],
+                )
+                c.commit()
+
+            # Helper constructors + include_columns + dry_run
+            dry = dataslip.transfer(
+                dataslip.sqlite(src_db, "orders", include_columns=["id", "amount"]),
+                dataslip.parquet(pq_path, compression="zstd"),
+                dry_run=True,
+            )
+            self.assertEqual(dry["status"], "Succeeded")
+            self.assertEqual(dry["rows_written"], 0)
+
+            # Real transfer via helpers into SQLite target
+            res = dataslip.transfer(
+                dataslip.sqlite(src_db, "orders"),
+                dataslip.sqlite(tgt_db, "orders_copy"),
+                mode="upsert",
+                batch_rows=4,
+            )
+            self.assertEqual(res["rows_written"], 8)
+
+            # Verify postgres helper builds expected dict without secrets
+            pg = dataslip.postgres("MY_PG_URL", "public.orders", include_columns=["id"])
+            self.assertEqual(pg["connector"], "postgres")
+            self.assertEqual(pg["uri_env"], "MY_PG_URL")
+            self.assertEqual(pg["schema"], "public")
+            self.assertEqual(pg["table"], "orders")
+
+            # Validation errors
+            with self.assertRaises(ValueError):
+                dataslip.transfer(f"sqlite:///{src_db}", pq_path)  # missing #table
+            with self.assertRaises(ValueError):
+                dataslip.transfer("env://MISSING_TABLE_ENV", pq_path)  # missing #table
+            with self.assertRaises(ValueError):
+                dataslip.transfer("data.unknownext", pq_path)
+            with self.assertRaises(ValueError):
+                dataslip.parquet(pq_path, compression="gzip")
+
+    def test_typed_transfer_config_dataclass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src_db = os.path.join(tmp, "src.db")
+            pq_path = os.path.join(tmp, "typed.parquet")
+
+            with contextlib.closing(sqlite3.connect(src_db)) as c:
+                c.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+                c.executemany(
+                    "INSERT INTO items VALUES (?, ?)",
+                    [(i, f"item-{i}") for i in range(1, 7)],
+                )
+                c.commit()
+
+            cfg = dataslip.TransferConfig(
+                source=dataslip.SqliteEndpoint(src_db, "items"),
+                target=dataslip.ParquetEndpoint(pq_path, compression="zstd"),
+                mode="truncate_load",
+                batch_rows=3,
+                max_arrow_memory_mb=32,
+            )
+            res = cfg.run()
+            self.assertEqual(res["status"], "Succeeded")
+            self.assertEqual(res["rows_written"], 6)
+            self.assertTrue(os.path.exists(pq_path))
+
+            auto_pq = os.path.join(tmp, "auto.parquet")
+            auto_res = dataslip.TransferConfig(
+                source=dataslip.SqliteEndpoint(src_db, "items"),
+                target=dataslip.ParquetEndpoint(auto_pq, compression="snappy"),
+                auto=True,
+            ).run()
+            self.assertEqual(auto_res["status"], "Succeeded")
+            self.assertEqual(auto_res["rows_written"], 6)
+            self.assertTrue(os.path.exists(auto_pq))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
