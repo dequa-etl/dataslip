@@ -142,7 +142,7 @@ dataslip compare \
 
 | Connector | Source | Sink | Status | Notes |
 |---|:---:|:---:|---|---|
-| `sqlite` | Yes | Yes | **Verified local** | Native `rusqlite` (`bundled`); `Append`, `Upsert`, `TruncateLoad`, `StagingSwap`, range partitioning, watermark extraction |
+| `sqlite` | Yes | Yes | **Verified local** | Native `rusqlite` (`bundled`); `Append`, `Upsert`, `Merge`, `TruncateLoad`, `StagingSwap`, range partitioning, watermark extraction |
 | `parquet` | Yes | Yes | **Verified local** | Local Apache Parquet (`zstd` / `snappy` / `none` compression) |
 | `csv` | Yes | Yes | **Verified local** | Local CSV reader/writer |
 | `ndjson` (`json`) | Yes | Yes | **Verified local** | Local newline-delimited JSON reader/writer |
