@@ -1,0 +1,14 @@
+# Cursor rules for `dataslip`
+
+## Description
+Rust ETL/ELT tool with Python SDK. Follow conventional commits, structured error handling,
+and failure-injection testing.
+
+## Rules
+1. Use `DataslipError` variants for all errors — never plain strings
+2. Cancellation uses `DataslipError::Cancelled` (exit code 4), not `Io`
+3. All `match` on `DataslipError` must handle `Cancelled` variant
+4. Python `into_py_err` maps all variants with exit_code/retryable/kind
+5. `cargo clippy -- -D warnings` and `cargo fmt --check` must pass
+6. Conventional commits: `fix(p0):`, `feat(p1):`, `docs:`
+7. New connectors: implement traits, register in lib.rs, wire into Python SDK + CLI
