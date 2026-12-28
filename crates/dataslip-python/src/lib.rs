@@ -6,9 +6,9 @@ use dataslip_compare::{
     Fingerprint, KeyHash,
 };
 use dataslip_connectors::{
-    parse_cast_type, CsvConnector, MySqlConnector, NdjsonConnector, ObjectCompression,
-    ObjectFormat, ObjectStoreConnector, ParquetCompression, ParquetConnector, PostgresConnector,
-    RenameCastSource, SqliteConnector,
+    parse_cast_type, CsvConnector, MssqlConnector, MySqlConnector, NdjsonConnector,
+    ObjectCompression, ObjectFormat, ObjectStoreConnector, ParquetCompression, ParquetConnector,
+    PostgresConnector, RedisConnector, RenameCastSource, SnowflakeConnector, SqliteConnector,
 };
 use dataslip_core::{
     resolve_column_matches, AutoMatchMode, CheckpointStore, Connector, DataslipError,
@@ -849,7 +849,7 @@ fn parse_endpoint_obj(obj: &Bound<'_, PyAny>, role: &str) -> PyResult<ParsedEndp
         }
         other => {
             return Err(PyValueError::new_err(format!(
-            "unsupported {role} connector '{other}' (expected sqlite|parquet|csv|ndjson|object_store|mysql|postgres)"
+            "unsupported {role} connector '{other}' (expected sqlite|parquet|csv|ndjson|object_store|mysql|postgres|redis|snowflake)"
         )))
         }
     }
@@ -922,6 +922,18 @@ fn build_source_connector(ep: &ParsedEndpoint) -> Result<Arc<dyn SourceConnector
             let uri = ep.path.as_deref().unwrap_or_default();
             Ok(Arc::new(MySqlConnector::new("source", uri)))
         }
+        "mssql" => {
+            let uri = ep.path.as_deref().unwrap_or_default();
+            Ok(Arc::new(MssqlConnector::new("source", uri)))
+        }
+        "redis" => {
+            let uri = ep.path.as_deref().unwrap_or_default();
+            Ok(Arc::new(RedisConnector::new("source", uri)))
+        }
+        "snowflake" => {
+            let uri = ep.path.as_deref().unwrap_or_default();
+            Ok(Arc::new(SnowflakeConnector::new("source", uri)?))
+        }
         other => Err(DataslipError::CapabilityUnsupported(format!(
             "unsupported source connector '{other}'"
         ))),
@@ -980,6 +992,18 @@ fn build_sink_connector(ep: &ParsedEndpoint) -> Result<Arc<dyn SinkConnector>, D
         "mysql" => {
             let uri = ep.path.as_deref().unwrap_or_default();
             Ok(Arc::new(MySqlConnector::new("target", uri)))
+        }
+        "mssql" => {
+            let uri = ep.path.as_deref().unwrap_or_default();
+            Ok(Arc::new(MssqlConnector::new("target", uri)))
+        }
+        "redis" => {
+            let uri = ep.path.as_deref().unwrap_or_default();
+            Ok(Arc::new(RedisConnector::new("target", uri)))
+        }
+        "snowflake" => {
+            let uri = ep.path.as_deref().unwrap_or_default();
+            Ok(Arc::new(SnowflakeConnector::new("target", uri)?))
         }
         other => Err(DataslipError::CapabilityUnsupported(format!(
             "unsupported target connector '{other}'"
@@ -1175,10 +1199,71 @@ fn mysql(
     Ok(out.into())
 }
 
+/// Build an MSSQL endpoint config dict for `dataslip.transfer(...)`.
+/// `path` is a full MSSQL connection URL such as `mssql://user:pass@host:1433/dbname`.
+#[pyfunction]
+#[pyo3(signature = (path, table=None, include_columns=None))]
+fn mssql(
+    py: Python<'_>,
+    path: String,
+    table: Option<String>,
+    include_columns: Option<Vec<String>>,
+) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("connector", "mssql")?;
+    out.set_item("path", path.clone())?;
+    out.set_item("table", table.unwrap_or(path))?;
+    if let Some(cols) = include_columns {
+        out.set_item("include_columns", cols)?;
+    }
+    Ok(out.into())
+}
+
+/// Build a Redis endpoint config dict for `dataslip.transfer(...)`.
+/// `path` is a full Redis connection URL such as `redis://user:password@host:6379/0`.
+#[pyfunction]
+#[pyo3(signature = (path, table=None, include_columns=None))]
+fn redis(
+    py: Python<'_>,
+    path: String,
+    table: Option<String>,
+    include_columns: Option<Vec<String>>,
+) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("connector", "redis")?;
+    out.set_item("path", path.clone())?;
+    out.set_item("table", table.unwrap_or(path))?;
+    if let Some(cols) = include_columns {
+        out.set_item("include_columns", cols)?;
+    }
+    Ok(out.into())
+}
+
+/// Build a Snowflake endpoint config dict for `dataslip.transfer(...)`.
+/// `path` is a full Snowflake connection URL such as
+/// `snowflake://user@account/database?public_key=...&private_key=...`.
+#[pyfunction]
+#[pyo3(signature = (path, table=None, include_columns=None))]
+fn snowflake(
+    py: Python<'_>,
+    path: String,
+    table: Option<String>,
+    include_columns: Option<Vec<String>>,
+) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("connector", "snowflake")?;
+    out.set_item("path", path.clone())?;
+    out.set_item("table", table.unwrap_or(path))?;
+    if let Some(cols) = include_columns {
+        out.set_item("include_columns", cols)?;
+    }
+    Ok(out.into())
+}
+
 /// Universal Python transfer API (no YAML needed).
 /// Accepts either URI/path shorthand strings (e.g. `"./orders.csv"`, `"sqlite:///./src.db#orders"`,
-/// `"env://MY_PG_URL#public.orders"`, `"s3://bucket/key.parquet"`, `"mysql://user:pass@host:3306/db"`) or dicts from
-/// `dataslip.sqlite/parquet/csv/ndjson/postgres/s3/gs/az/mysql(...)`.
+/// `"env://MY_PG_URL#public.orders"`, `"s3://bucket/key.parquet"`, `"mysql://user:pass@host:3306/db"`, `"mssql://user:pass@host:1433/db"`, `"redis://host:6379/0#keys"`, `"snowflake://user@account/db?public_key=...&private_key=..."`) or dicts from
+/// `dataslip.sqlite/parquet/csv/ndjson/postgres/s3/gs/az/mysql/mssql/redis/snowflake(...)`.
 #[pyfunction]
 #[pyo3(signature = (
     source,
@@ -1318,6 +1403,9 @@ fn dataslip(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(gs, m)?)?;
     m.add_function(wrap_pyfunction!(az, m)?)?;
     m.add_function(wrap_pyfunction!(mysql, m)?)?;
+    m.add_function(wrap_pyfunction!(mssql, m)?)?;
+    m.add_function(wrap_pyfunction!(redis, m)?)?;
+    m.add_function(wrap_pyfunction!(snowflake, m)?)?;
     m.add_function(wrap_pyfunction!(transfer, m)?)?;
     Ok(())
 }

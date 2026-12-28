@@ -27,6 +27,7 @@ tempfile.workspace = true
 mysql_async.workspace = true
 mssql = { workspace = true }
 redis.workspace = true
+snowflake-connector = { workspace = true }
 webpki-roots = "0.26"
 
 [dev-dependencies]

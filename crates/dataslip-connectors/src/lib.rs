@@ -5,6 +5,7 @@
 //! - `object_store`: S3/GCS/Azure/OSS object storage connector (`object_store`)
 //! - `mysql`: MySQL database connector (`mysql_async`)
 //! - `redis`: Redis key-value store connector (`redis`)
+//! - `snowflake`: Snowflake data warehouse connector (`snowflake-connector`)
 
 pub mod csv_file;
 pub mod json_file;
@@ -15,6 +16,7 @@ pub mod parquet_file;
 pub mod postgres;
 pub mod redis;
 pub mod rename_cast;
+pub mod snowflake;
 pub mod sqlite;
 
 use std::sync::Arc;
@@ -31,6 +33,7 @@ pub use parquet_file::{ParquetCompression, ParquetConnector};
 pub use postgres::PostgresConnector;
 pub use redis::RedisConnector;
 pub use rename_cast::{parse_cast_type, RenameCastSource};
+pub use snowflake::SnowflakeConnector;
 pub use sqlite::SqliteConnector;
 
 /// Converts `CanonicalType` to an Arrow `DataType`.
