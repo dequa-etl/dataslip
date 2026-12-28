@@ -41,3 +41,6 @@ tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4"] }
 object_store = "0.7"
 mysql_async = "0.37"
+mssql = "5.0"
+redis = { version = "2.0.0-rc.7", features = ["aio", "connection-manager", "tokio-comp"] }
+snowflake-connector = "0.4"
