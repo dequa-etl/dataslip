@@ -26,7 +26,7 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/MohanRajV97/dataslip"
+Repository = "https://github.com/dequa-etl/dataslip"
 
 [project.optional-dependencies]
 dev = ["mypy>=1.10", "pytest>=8.0"]

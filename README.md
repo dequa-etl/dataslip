@@ -1,6 +1,6 @@
 # dataslip (`dataslip`)
 
-[![CI](https://github.com/MohanRajV97/dataslip/actions/workflows/ci.yml/badge.svg)](https://github.com/MohanRajV97/dataslip/actions/workflows/ci.yml)
+[![CI](https://github.com/dequa-etl/dataslip/actions/workflows/ci.yml/badge.svg)](https://github.com/dequa-etl/dataslip/actions/workflows/ci.yml)
 
 A standalone, memory-bounded Rust data movement and comparison SDK with a CLI (`dataslip`) and Python bindings (`dataslip-python`).
 
