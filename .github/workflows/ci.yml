@@ -64,7 +64,7 @@ jobs:
           python crates/dataslip-python/tests/test_scenarios.py
 
       - name: Upload dataslip-python wheel artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dataslip-python-wheel-${{ matrix.os }}
           path: crates/dataslip-python/dist/*.whl
