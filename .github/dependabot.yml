@@ -13,10 +13,12 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "parquet"
         update-types: ["version-update:semver-major"]
-      # PyO3 and rusqlite major bumps require dedicated migration PRs.
+      # PyO3, rusqlite, and object_store major bumps require dedicated migration PRs.
       - dependency-name: "pyo3"
         update-types: ["version-update:semver-major"]
       - dependency-name: "rusqlite"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "object_store"
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "pip"
