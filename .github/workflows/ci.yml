@@ -118,3 +118,30 @@ jobs:
 
       - name: Run PostgreSQL 16 E2E & crash-recovery suite (required)
         run: cargo test -p dataslip-connectors --test postgres_live_e2e -j 1 -- --ignored --test-threads=1 --nocapture
+
+  docker-build-attest:
+    name: Docker Build, Smoke Test & SBOM/Provenance Attestations
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image with SBOM & provenance attestations
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: dataslip:ci
+          sbom: true
+          provenance: mode=max
+
+      - name: Smoke-test non-root container
+        run: |
+          set -euo pipefail
+          docker run --rm dataslip:ci --help
+          docker run --rm --entrypoint id dataslip:ci
