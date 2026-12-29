@@ -724,7 +724,7 @@ version = "0.1.0"
 dependencies = [
  "rusqlite",
  "serde",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
 ]
 
@@ -770,7 +770,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
