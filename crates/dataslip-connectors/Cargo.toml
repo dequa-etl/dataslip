@@ -19,7 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-postgres = { workspace = true, features = ["with-uuid-1", "with-chrono-0_4"] }
-tokio-postgres-rustls = "0.13"
+tokio-postgres-rustls = "0.14"
 tokio-util = { workspace = true, features = ["compat"] }
 uuid.workspace = true
 object_store = { workspace = true, features = ["aws", "gcp", "azure"] }
