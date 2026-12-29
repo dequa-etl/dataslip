@@ -32,8 +32,8 @@ cargo test --release -p dataslip-connectors --test full_load_e2e test_benchmark_
 - [x] **Local PostgreSQL test harness** — `docker-compose.test.yml` added with `postgres-src` (`localhost:55432`) and `postgres-tgt` (`localhost:55433`) using `postgres:16-alpine` and `pg_isready` healthchecks.
 
 ### Verified in Hardening Round
-- [x] **Rust workspace tests (`cargo test -p dataslip-core -p dataslip-compare -p dataslip-connectors -p dataslip-cli -j 1`)** — **66 passed / 0 failed / 7 ignored** (`postgres_live_e2e` verified separately below; `cargo fmt --all` and `cargo clippy --workspace --all-targets -j 1 -- -D warnings` clean with **0 warnings** on commit `142eb2a`).
-- [x] **Live PostgreSQL 16 Docker E2E (`postgres_live_e2e`)** — **5 passed / 0 failed** in `4.79s` against `postgres:16-alpine` (`describe_table`/exact wire types, snapshot isolation, `COPY`/`Upsert`/`StagingSwap` with resume, crash-between-commit-and-checkpoint for `Upsert` + `StagingSwap`, `fetch_max_watermark`/incremental sync). *(Note: 2 additional tests now ignored in `postgres_live_e2e.rs` bring total ignored to 7; re-run when Docker Desktop is up.)*
+- [x] **Rust workspace tests (`cargo test --release -p dataslip-core -p dataslip-compare -p dataslip-connectors -p dataslip-cli -j 1`)** — **109 passed / 0 failed / 7 ignored** (`postgres_live_e2e` verified separately below; `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -j 1 -- -D warnings` clean with **0 warnings** at `c018420`).
+- [x] **Live PostgreSQL 16 Docker E2E (`postgres_live_e2e`)** — **7 passed / 0 failed** in `2.67s` against `postgres:16-alpine` (`describe_table`/exact wire types, snapshot isolation, `COPY`/`Upsert`/`StagingSwap` with resume, crash-between-commit-and-checkpoint for `Upsert` + `StagingSwap`, `Merge` composite keys/NULLs/empty-string/crash resume, FK/trigger rejection + secondary index preservation, `fetch_max_watermark`/incremental sync).
 - [x] **Python SDK & ETL scenario tests** — `test_dataslip.py` (**14/14**), `test_scenarios.py` (**11/11**), and `validate_etl_scenarios.py` (**7/7** on full **1,000,000 rows** of `out/sample_1m.parquet`) passing against rebuilt `dist/dataslip-0.1.0-cp313-cp313-win_amd64.whl`.
 - [x] **`dataslip-core` incremental watermark & lookback hardening** — Full composite watermark predicates, `lookback_seconds` subtraction on temporal leading watermark, and post-finalize commit ordering (`transforms_transfer_test`: 4/4).
 - [x] **`dataslip-compare` collision-free composite-key encoding** — Added `encode_composite_key` (length-prefixed `N;` / `{len}:{s};`) reused by `dataslip-cli` and `dataslip-python` (`dataslip-compare` unit: 5/5).
@@ -42,7 +42,7 @@ cargo test --release -p dataslip-connectors --test full_load_e2e test_benchmark_
 - [x] **`dataslip-python` shared Tokio runtime, GIL release & Tier 1 pushdown** — `OnceLock<Runtime>` reuse, `py.allow_threads(...)`, and Tier 1 short-circuit in `compare_sqlite_tables` (`test_dataslip.py`: 14/14).
 
 ### Packaging & Release Gates
-- [ ] **GitHub Actions CI green on latest `main` (both OSes)** — `.github/workflows/ci.yml` runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p dataslip-core -p dataslip-compare -p dataslip-connectors -p dataslip-cli -j 1`, `cargo build -p dataslip-cli --release --locked`, and `dataslip-python` wheel build/test (`test_dataslip.py` + `test_scenarios.py`) on `ubuntu-latest` and `windows-latest` (plus `postgres-integration` on `ubuntu-latest`). *Previously verified green on `e192ee3` (CI #8, `4m 46s`); confirm latest `main` on GitHub Actions.*
+- [x] **GitHub Actions CI green on latest `main` (both OSes)** — `.github/workflows/ci.yml` runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p dataslip-core -p dataslip-compare -p dataslip-connectors -p dataslip-cli -j 1`, `cargo build -p dataslip-cli --release --locked`, and `dataslip-python` wheel build/test (`test_dataslip.py` + `test_scenarios.py`) on `ubuntu-latest` and `windows-latest` (plus `postgres-integration` on `ubuntu-latest`). *Verified green on `main @ c018420` (Run `52314217585`, `25m 19s`).*
 - [x] **Docker image built & smoke-tested** — Built `dataslip:local` (`38.3 MB` compressed / `154 MB` on disk, **0 warnings**); verified `dataslip --help` exits `0` and container runs as non-root `uid=10001(dataslip) gid=10001(dataslip)`. *`docker scout` (v1.28.0) quickview: **0 fixable** critical/high CVEs (`2C 9H 11M 44L` total, all unfixed in `debian:12-slim` / `debian:bookworm-slim` packages `perl`/`openssl`/`glibc`/`zlib`); policy 5/7.*
 - [ ] **Public container registry publish hardening** — Enable SBOM/provenance attestations in CI and evaluate a distroless/minimal base image to clear unfixed `debian:bookworm-slim` CVE/copyleft policy deviations before public publish.
 - [x] **End-to-end Python smoke test** — Installed `dist/dataslip-0.1.0-cp313-cp313-win_amd64.whl` and verified **14/14** tests in `test_dataslip.py` and **11/11** tests in `test_scenarios.py`.
@@ -58,20 +58,21 @@ cargo test --release -p dataslip-connectors --test full_load_e2e test_benchmark_
 Do **not** treat the following targets as production-ready until validated against live staging instances with real network latency, auth, TLS, types, and failure recovery. See [docs/STAGING_VERIFICATION.md](docs/STAGING_VERIFICATION.md) for the exact connector inventory and copy-pasteable verification gates.
 
 ### Implemented (Pending Live Staging Verification)
-- [ ] **Live PostgreSQL (Staging / Cloud)** — Local Docker `postgres:16-alpine` E2E is **verified (5/5 passed)** via:
+- [ ] **Live PostgreSQL (Staging / Cloud)** — Local Docker `postgres:16-alpine` E2E is **verified (7/7 passed)** via:
   ```bash
-  docker compose -f docker-compose.test.yml up -d --wait && cargo test -p dataslip-connectors --test postgres_live_e2e -j 1 -- --ignored --test-threads=1
+  docker compose -f docker-compose.test.yml up -d --wait && cargo test --release -p dataslip-connectors --test postgres_live_e2e -j 1 -- --ignored --test-threads=1
   ```
   - **Known code gaps:** `sslrootcert`/`sslcert`/`sslkey` are not yet parsed in `postgres.rs` (needed for private/self-signed CAs or mTLS); `connect_admin` in `postgres_live_e2e.rs` uses `NoTls`.
   - **External staging pending:** Validate against a real staging instance (network latency, TLS `verify-full`, failover, and large-volume throughput).
+- [ ] **Live MySQL** — Connector implemented in `dataslip-connectors` (not yet verified against live MySQL 8.x staging).
+- [ ] **Live MSSQL (SQL Server)** — Connector implemented in `dataslip-connectors` (not yet verified against live SQL Server staging).
+- [ ] **Redis** — Connector implemented in `dataslip-connectors` and wired into Python SDK (not yet verified against live Redis staging).
+- [ ] **Snowflake** — Connector implemented in `dataslip-connectors` and wired into Python SDK (not yet verified against live Snowflake warehouse).
+- [ ] **Cloud Object Storage (`S3` / `GCS` / `Azure Blob`)** — `object_store` connector implemented in `dataslip-connectors`; multipart upload, retry/backoff, IAM/RBAC, and live cloud staging tests still pending.
 
-### Planned Connectors (Not Yet Implemented in v0.1.0)
-- [ ] **Live MySQL** — Dedicated connector crate not yet implemented/verified against live MySQL 8.x.
-- [ ] **Live MSSQL (SQL Server)** — Dedicated connector crate not yet implemented/verified against live SQL Server.
-- [ ] **Snowflake** — Optional ADBC connector not yet implemented/verified against live Snowflake warehouse (auth, key-pair/OAuth, micro-partition/stage throughput).
-- [ ] **Databricks** — Optional ADBC connector not yet implemented/verified against live Databricks SQL warehouse / Unity Catalog.
-- [ ] **BigQuery** — Optional ADBC connector not yet implemented/verified against live BigQuery Storage Read/Write APIs and IAM.
-- [ ] **Cloud Object Storage (`S3` / `GCS` / `Azure Blob`)** — Local Parquet/CSV/NDJSON connectors are verified on local filesystem only; multipart upload, retry/backoff, IAM/RBAC, and eventual-consistency handling on S3, GCS, and Azure Blob require implementation and live staging tests.
+### Planned Connectors (Not Yet Implemented)
+- [ ] **Databricks** — Optional connector not yet implemented/verified against live Databricks SQL warehouse / Unity Catalog.
+- [ ] **BigQuery** — Optional connector not yet implemented/verified against live BigQuery Storage Read/Write APIs and IAM.
 
 ---
 
