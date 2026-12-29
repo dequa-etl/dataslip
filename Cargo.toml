@@ -21,7 +21,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 arrow-array = "53"
-arrow-schema = "53"
+arrow-schema = "60"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 csv = "1"
