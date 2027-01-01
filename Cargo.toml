@@ -12,6 +12,7 @@ default-members = [
     "crates/dataslip-connectors",
     "crates/dataslip-compare",
     "crates/dataslip-cli",
+    "crates/dataslip-python",
 ]
 
 [workspace.package]

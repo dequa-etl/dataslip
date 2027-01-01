@@ -14,7 +14,7 @@
 
 services:
   dataslip:
-    image: ${DATASLIP_IMAGE:-ghcr.io/OWNER/dataslip:0.1.0}
+    image: ${DATASLIP_IMAGE:-ghcr.io/dequa-etl/dataslip:0.1.0}
     container_name: dataslip-job
     # Matches non-root user created in Dockerfile (uid=10001, gid=10001)
     user: "10001:10001"

@@ -147,9 +147,12 @@ dataslip compare \
 | `csv` | Yes | Yes | **Verified local** | Local CSV reader/writer |
 | `ndjson` (`json`) | Yes | Yes | **Verified local** | Local newline-delimited JSON reader/writer |
 | `postgres` | Yes | Yes | **Verified local Docker (`5/5`) / staging pending** | Streaming `query_raw`, snapshot-holding `Client` with epoch validation & `COMMIT;`, `COPY FROM STDIN`, `Upsert`, `StagingSwap` resume (incl. crash-between-commit-and-checkpoint), `fetch_max_watermark`, `sslmode` TLS (`rustls` + `webpki-roots`), connect timeout. Verified 5/5 E2E against `postgres:16-alpine` (`docker-compose.test.yml`); remote staging TLS `verify-full` & failover still pending |
-| `mysql` / `mssql` | Planned | Planned | **Not yet implemented** | Planned isolated connector crates |
-| `Snowflake` / `Databricks` / `BigQuery` | Planned | Planned | **Not yet implemented** | Planned optional ADBC connectors |
-| `S3` / `GCS` / `Azure Blob` | Planned | Planned | **Not yet implemented** | Live object storage staging verification pending |
+| `mysql` | Yes | Yes | **Implemented / staging pending** | `mysql_async` connector implemented; local code verified, live MySQL 8.x staging verification pending |
+| `mssql` | Yes | Yes | **Implemented / staging pending** | `mssql` connector implemented; local code verified, live SQL Server staging verification pending |
+| `redis` | Yes | Yes | **Implemented / staging pending** | Redis connector implemented; local code verified, live Redis staging verification pending |
+| `Snowflake` | Yes | Yes | **Implemented / staging pending** | Snowflake connector implemented; local code verified, live Snowflake warehouse verification pending |
+| `Databricks` / `BigQuery` | Planned | Planned | **Not yet implemented** | Planned optional ADBC connectors |
+| `S3` / `GCS` / `Azure Blob` | Yes | Yes | **Implemented / staging pending** | `object_store` connector implemented; multipart upload, retry/backoff, IAM/RBAC and live cloud staging verification pending |
 
 See [PRODUCTION_CHECKLIST.md](PRODUCTION_CHECKLIST.md) for full release gates.
 
